@@ -14,6 +14,10 @@ const options = {minVersion:'TLSv1.2', maxVersion:'TLSv1.2', ciphers:'PSK-AES256
 let dirs, owner, storeFile, devices, server, udp, invitation;
 const inbox = new Map(), found = new Map();
 
+// 6 位配对码：一方点「允许配对」显示，另一方手输
+let pin = null;
+const pinKey = code => createHash('sha256').update('st-sync-pin:' + code).digest();
+
 /* ---------------- 内容同步 ---------------- */
 
 // 每一类：相对用户目录的路径 + 文件匹配 + 是否递归
@@ -202,6 +206,14 @@ async function remote(req,res) {
             invitation=null;
             const key=randomBytes(32).toString('hex'), id=randomUUID();
             save([...devices,{id,key,...address}]); result={id,key};
+        } else if(b.op==='pin') {
+            requireValue(pin && Date.now()<pin.until,'配对码已失效，请让对方重新生成');
+            pin.attempts++;
+            requireValue(pin.attempts<=5,'尝试次数过多，请重新生成');
+            requireValue(b.code===pin.code,'配对码不对');
+            const address=endpoint(req.socket.remoteAddress,b.port);
+            const key=randomBytes(32).toString('hex'), id=randomUUID();
+            save([...devices,{id,key,...address}]); pin=null; result={id,key};
         } else {
             const peer=devices.find(x=>x.id===b.id && x.key===b.secret);
             requireValue(peer,'设备未配对');
@@ -234,6 +246,18 @@ function call(peer,b) {
         req.end(JSON.stringify({...b,id:peer.id,secret:peer.key}));
     });
 }
+
+// 带 6 位码去连对方，握手完成后对方会返回长期密钥
+function callPin(address,code,payload) {
+    return new Promise((resolve,reject)=>{
+        const req=https.request({...options,host:address.ip,port:address.port,method:'POST',agent:false,rejectUnauthorized:false,
+            pskCallback:()=>({identity:'pin',psk:pinKey(String(code))})},async res=>{
+            try {const value=await body(res); requireValue(res.statusCode===200,value.error); resolve(value);} catch(e){reject(e);}
+        });
+        req.on('error',reject); req.setTimeout(15000,()=>req.destroy(Error('连不上对方，检查两台是否在同一个 WiFi、对方防火墙是否放行 47321')));
+        req.end(JSON.stringify({...payload,code:String(code)}));
+    });
+}
 function discover() {
     udp=dgram.createSocket({type:'udp4',reuseAddr:true});
     udp.on('error',()=>{});
@@ -254,6 +278,7 @@ async function start(user) {
         storeFile=path.join(dirs.root,'lan-chat-devices.json');
         devices=fs.existsSync(storeFile)?JSON.parse(fs.readFileSync(storeFile,'utf8')):[];
         server=https.createServer({...options,handshakeTimeout:5000,pskCallback:(_socket,id)=>{
+            if(id==='pin' && pin && Date.now()<pin.until) return pinKey(pin.code);
             const key=id==='invite' && activeInvite()?invitation.secret:devices.find(x=>x.id===id)?.key;
             return key?Buffer.from(key,'hex'):null;
         }},remote);
@@ -273,6 +298,18 @@ export function init(router) {
                     devices:devices.map(({id,ip,port})=>({id,ip,port})),cards:cards(),chats:list(),inbox:[...inbox].map(([id,{card,file}])=>({id,card,file}))};break;
                 case 'discover': found.clear();udp.send('st-lan-chat?',47322,'239.255.47.32');await new Promise(r=>setTimeout(r,850));result=[...found.keys()];break;
                 case 'invite': invitation={secret:randomBytes(24).toString('hex'),until:Date.now()+120000};result=invitation.secret;break;
+                case 'pin-start': {
+                    pin={code:String(Math.floor(100000+Math.random()*900000)),until:Date.now()+120000,attempts:0};
+                    result={code:pin.code,addresses:Object.values(os.networkInterfaces()).flat()
+                        .filter(x=>local(x.address)&&!x.internal).map(x=>x.address+':'+port)};
+                    break;
+                }
+                case 'pin-pair': {
+                    const address=endpoint(b.ip,b.port);
+                    const link=await callPin(address,b.code,{op:'pin',port});
+                    save([...devices,{...link,...address}]); result={message:'已配对'};
+                    break;
+                }
                 case 'pair': {
                     requireValue(/^[0-9a-f]{48}$/.test(b.code),'配对码格式错误');
                     const address=endpoint(b.ip,b.port);

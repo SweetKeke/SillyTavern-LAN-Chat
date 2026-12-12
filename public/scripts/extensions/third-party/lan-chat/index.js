@@ -110,25 +110,53 @@ jQuery(() => {
     }
 
     function pairing(parent) {
-        const host = disclosure(parent, '方法一：本机生成邀请码', true);
-        const output = field(host.content, '复制给另一台设备（两分钟有效，另一台用「输入邀请码」）', 'input');
-        output.readOnly = true;
-        action(host.content, '生成邀请码', async () => {
-            const code = await api('invite');
-            output.value = [state.addresses[0], code].filter(Boolean).join(' ');
-            output.focus(); output.select();
+        // 像连 WiFi：一台开启配对显示 6 位数字，另一台发现设备后输这 6 个数。
+        const pinBox = document.createElement('div');
+        parent.append(pinBox);
+        action(parent, '这台允许配对（显示 6 位数字）', async () => {
+            const result = await api('pin-start');
+            pinBox.innerHTML = `<div class="tp-pin">${String(result.code).replace(/(\d{3})(\d{3})/, '$1 $2')}</div>`
+                + '<div class="tp-hint">在另一台设备上点「发现设备」选中这台，输入这 6 个数字；两分钟内有效。</div>';
+            return { message: '已开启配对，两分钟内有效。' };
         });
 
-        const join = disclosure(parent, '方法二：输入对方的邀请码');
-        const invite = field(join.content, '粘贴邀请码（含地址时地址可留空）', 'input');
-        const addr = field(join.content, '对方地址', 'input');
+        const list = document.createElement('div');
+        list.className = 'flex-container flexFlowColumn';
+        parent.append(list);
+        action(parent, '发现设备', async () => {
+            list.replaceChildren();
+            const rows = await api('discover');
+            if (!rows.length) {
+                list.append(Object.assign(document.createElement('p'), {
+                    textContent: '附近没有发现开着配对的酒馆。确认两台在同一个 WiFi，且对方点了「允许配对」。',
+                }));
+                return;
+            }
+            for (const address of rows) {
+                const btn = menuButton(address + '  配对');
+                btn.onclick = async () => {
+                    const code = prompt('输入对方屏幕上显示的 6 位数字');
+                    if (!code) return;
+                    const [ip, port = '47321'] = address.split(':');
+                    try {
+                        await api('pin-pair', { ip, port: Number(port), code: code.trim() });
+                        await refresh();
+                    } catch (error) { deviceStatus.textContent = error.message; }
+                };
+                list.append(btn);
+            }
+            return { message: '发现 ' + rows.length + ' 台设备' };
+        });
+
+        const manual = disclosure(parent, '发现不到？手动填地址');
+        const addr = field(manual.content, '对方地址', 'input');
         addr.placeholder = '192.168.0.55:47321';
-        action(join.content, '配对', async () => {
-            const parts = invite.value.trim().split(/\s+/);
-            const address = addr.value.trim() || (parts.length === 2 ? parts[0] : '');
-            if (!address) throw Error('请填对方地址，或粘贴带地址的完整邀请码。');
-            const [ip, port = '47321'] = address.split(':');
-            await api('pair', { ip, port: Number(port), code: parts.at(-1) });
+        action(manual.content, '配对', async () => {
+            const code = prompt('输入对方屏幕上显示的 6 位数字');
+            if (!code) return;
+            const [ip, port = '47321'] = addr.value.trim().split(':');
+            if (!ip) throw Error('先填对方地址，例如 192.168.0.55:47321');
+            await api('pin-pair', { ip, port: Number(port), code: code.trim() });
             await refresh();
         });
     }

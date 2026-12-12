@@ -300,3 +300,6 @@
 @media (prefers-reduced-motion: reduce) {
   #tp-panel * { animation: none !important; transition: none !important; }
 }
+
+/* 6 位配对码 */
+.st-chat-relay .tp-pin{font-size:34px;letter-spacing:6px;text-align:center;font-variant-numeric:tabular-nums;font-weight:600;padding:10px 0;}
