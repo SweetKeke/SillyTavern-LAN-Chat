@@ -43,6 +43,26 @@ export function mountSync(view, api, options = {}) {
         return `${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
     };
 
+    /** 分类头上的「全选这一类」勾选框。 */
+    function addCategoryCheck(head, card, items) {
+        if (!items || !items.length) return;
+        const box = document.createElement('input');
+        box.type = 'checkbox';
+        box.className = 'tp-cat-check';
+        box.checked = items.every(item => state.picked.has(item.path));
+        box.addEventListener('click', event => event.stopPropagation());
+        box.addEventListener('change', () => {
+            for (const item of items) {
+                if (box.checked) state.picked.add(item.path);
+                else state.picked.delete(item.path);
+            }
+            card.querySelectorAll('.tp-items input[type=checkbox]').forEach(el => { el.checked = box.checked; });
+            updateFooter();
+        });
+        const chev = head.querySelector('.tp-chev');
+        if (chev) chev.before(box); else head.append(box);
+    }
+
     /** 聊天按角色卡分组：卡按最近一次聊天排序，卡内按时间倒序。 */
     function renderChatGroups(box, cat) {
         const groups = new Map();
@@ -152,6 +172,7 @@ export function mountSync(view, api, options = {}) {
 
             const list = document.createElement('div');
             list.className = 'tp-items';
+            addCategoryCheck(head, card, cat.items);
             if (cat.id === 'chats') {
                 renderChatGroups(list, cat);
                 card.append(list);
@@ -206,6 +227,7 @@ export function mountSync(view, api, options = {}) {
 
             const list = document.createElement('div');
             list.className = 'tp-items';
+            addCategoryCheck(head, card, fixed.flatMap(c => c.items));
             for (const cat of fixed) {
                 const divider = document.createElement('div');
                 divider.className = 'tp-group-title';
