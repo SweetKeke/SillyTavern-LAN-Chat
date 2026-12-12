@@ -22,7 +22,7 @@ export function mountSync(view, api, options = {}) {
       <div class="tp-body"><div class="tp-empty">配对设备后点「检查更新」，读取对方的内容清单。</div></div>
       <div class="tp-foot">
         <div class="tp-sum">未选择任何内容</div>
-        <button class="tp-btn tp-btn-primary" disabled>拉取到本机</button>
+        <button class="tp-btn tp-btn-primary" disabled>导入到本机</button>
       </div>`;
 
     const $ = sel => wrap.querySelector(sel);
@@ -312,13 +312,13 @@ export function mountSync(view, api, options = {}) {
             const result = await api('pull', { peer: peer.id, paths });
             const ok = result.done?.length || 0;
             const bad = result.failed?.length || 0;
-            if (bad && window.toastr) toastr.warning(`已拉取 ${ok} 项，${bad} 项失败`);
-            else if (window.toastr) toastr.success(`已拉取 ${ok} 项`);
+            if (bad && window.toastr) toastr.warning(`已导入 ${ok} 项，${bad} 项失败`);
+            else if (window.toastr) toastr.success(`已导入 ${ok} 项`);
             await check();
         } catch (error) {
-            if (window.toastr) toastr.error('拉取失败：' + error.message);
+            if (window.toastr) toastr.error('导入失败：' + error.message);
         } finally {
-            pullBtn.textContent = '拉取到本机';
+            pullBtn.textContent = '导入到本机';
             pullBtn.disabled = false;
         }
     });
