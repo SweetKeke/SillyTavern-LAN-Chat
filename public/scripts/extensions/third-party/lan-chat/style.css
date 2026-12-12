@@ -316,3 +316,5 @@
 #tp-panel .tp-chat-rows{display:none;padding-left:14px;}
 #tp-panel .tp-chat-card.is-open .tp-chat-rows{display:block;}
 #tp-panel .tp-chat-note{font-size:12px;color:var(--tp-muted);padding:8px 6px 2px;}
+
+#tp-panel .tp-btn[hidden]{display:none;}

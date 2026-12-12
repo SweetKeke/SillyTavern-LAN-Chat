@@ -14,6 +14,7 @@ export function mountSync(view, api, options = {}) {
 
     wrap.innerHTML = `
       <div class="tp-head">
+        <button class="tp-btn tp-btn-ghost tp-all" hidden>全选</button>
         <button class="tp-btn tp-btn-ghost tp-refresh"><i class="fa-solid fa-rotate"></i> 检查更新</button>
         <span class="tp-peer-name"></span>
       </div>
@@ -29,6 +30,7 @@ export function mountSync(view, api, options = {}) {
     const sumEl = $('.tp-sum');
     const pullBtn = $('.tp-btn-primary');
     const refreshBtn = $('.tp-refresh');
+    const allBtn = $('.tp-all');
     const prog = $('.tp-progress');
     const peerLabel = $('.tp-peer-name');
 
@@ -257,10 +259,10 @@ export function mountSync(view, api, options = {}) {
         try {
             const result = await api('compare', { peer: peer.id });
             state.categories = result.categories || [];
-            // 固定项默认不勾，避免一把把模板覆盖过去
-            state.picked = new Set(state.categories
-                .filter(c => !FIXED_IDS.has(c.id))
-                .flatMap(c => c.items.map(i => i.path)));
+            // 默认一个都不勾，自己挑；避免误点「拉取」把整台电脑抄过来
+            state.picked = new Set();
+            allBtn.hidden = false;
+            allBtn.textContent = '全选';
             prog.firstElementChild.style.width = '100%';
             render();
             if (peerLabel) {
@@ -300,5 +302,15 @@ export function mountSync(view, api, options = {}) {
     });
 
     refreshBtn.addEventListener('click', check);
+
+    allBtn.addEventListener('click', () => {
+        const selectable = state.categories
+            .filter(c => !FIXED_IDS.has(c.id))
+            .flatMap(c => c.items.map(i => i.path));
+        const allOn = selectable.length > 0 && selectable.every(path => state.picked.has(path));
+        state.picked = allOn ? new Set() : new Set(selectable);
+        allBtn.textContent = allOn ? '全选' : '清空';
+        render();
+    });
     document.addEventListener('tp-device-change', check);
 }
