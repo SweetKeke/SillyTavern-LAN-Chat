@@ -20,11 +20,23 @@ jQuery(() => {
     let selected = localStorage.getItem('tp-peer') || null;
     let busy = false;
 
+    // 设备备注存在本机浏览器里，改了立刻生效，不用碰服务端
+    const loadNotes = () => {
+        try { return JSON.parse(localStorage.getItem('tp-device-notes') || '{}'); } catch { return {}; }
+    };
+    let notes = loadNotes();
+    const saveNotes = next => {
+        notes = next;
+        localStorage.setItem('tp-device-notes', JSON.stringify(next));
+    };
+    const nameOf = device => notes[device.id] || device.name || '';
+
     const peer = () => state.devices.find(d => d.id === selected) || null;
     const peerLabel = () => {
         const p = peer();
         if (!p) return '';
-        return p.name ? `${p.name} · ${p.ip}:${p.port}` : `${p.ip}:${p.port}`;
+        const name = nameOf(p);
+        return name ? `${name} · ${p.ip}:${p.port}` : `${p.ip}:${p.port}`;
     };
 
     /* ---------------- 设备 ---------------- */
@@ -91,8 +103,10 @@ jQuery(() => {
         row.className = 'flex-container flexFlowColumn';
         const select = document.createElement('select');
         select.className = 'text_pole';
-        state.devices.forEach(d => select.add(new Option(
-            d.name ? `${d.name} · ${d.ip}:${d.port}` : `${d.ip}:${d.port}`, d.id)));
+        state.devices.forEach(d => {
+            const name = nameOf(d);
+            select.add(new Option(name ? `${name} · ${d.ip}:${d.port}` : `${d.ip}:${d.port}`, d.id));
+        });
         if (!peer()) selected = state.devices[0].id;
         select.value = selected;
         select.onchange = () => {
@@ -108,11 +122,13 @@ jQuery(() => {
         action(deviceBody, '改备注', async () => {
             const current = peer();
             if (!current) throw Error('先选一台设备');
-            const name = prompt('给这台设备起个名字（留空则清除）', current.name || '');
+            const name = prompt('给这台设备起个名字（留空则清除）', nameOf(current));
             if (name === null) return;
-            const result = await api('rename', { peer: selected, name });
-            await refresh();
-            return result;
+            saveNotes({ ...notes, [current.id]: name.trim().slice(0, 40) });
+            renderDevices();
+            renderChat();
+            document.dispatchEvent(new CustomEvent('tp-device-change'));
+            return { message: name.trim() ? '备注已改为「' + name.trim() + '」' : '已清除备注' };
         });
         action(deviceBody, '解除当前设备', async () => {
             if (!confirm('解除与当前设备的配对？')) return;
