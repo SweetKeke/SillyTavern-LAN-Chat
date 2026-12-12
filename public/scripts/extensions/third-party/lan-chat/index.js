@@ -239,3 +239,22 @@ jQuery(() => {
     const header = deviceView.header;
     header.addEventListener('click', () => setTimeout(refresh, 300));
 });
+
+// 酒馆更新完这个扩展会调用（manifest 里的 hooks.update），问一句要不要刷新。
+let refreshPrompt = null;
+export function promptAfterUpdate() {
+    if (refreshPrompt) return;
+    try {
+        const { Popup, POPUP_RESULT } = SillyTavern.getContext();
+        refreshPrompt = Popup.show.confirm('同步已更新', '刷新酒馆页面即可使用新版。', {
+            okButton: '立即刷新',
+            cancelButton: '稍后刷新',
+            defaultResult: POPUP_RESULT.NEGATIVE,
+        }).then(choice => {
+            if (choice === POPUP_RESULT.AFFIRMATIVE) window.location.reload();
+        }).catch(error => console.error('同步更新提示显示失败', error))
+          .finally(() => { refreshPrompt = null; });
+    } catch (error) {
+        console.error('同步更新提示不可用', error);
+    }
+}

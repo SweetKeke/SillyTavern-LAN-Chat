@@ -293,7 +293,6 @@ export function mountSync(view, api, options = {}) {
             if (bad && window.toastr) toastr.warning(`已拉取 ${ok} 项，${bad} 项失败`);
             else if (window.toastr) toastr.success(`已拉取 ${ok} 项`);
             await check();
-            if (ok) await askRefresh(ok);
         } catch (error) {
             if (window.toastr) toastr.error('拉取失败：' + error.message);
         } finally {
@@ -303,23 +302,6 @@ export function mountSync(view, api, options = {}) {
     });
 
     refreshBtn.addEventListener('click', check);
-
-    /** 拉取完问一句要不要刷新，让酒馆重新读取刚写进去的文件。 */
-    async function askRefresh(count) {
-        const ctx = window.SillyTavern && window.SillyTavern.getContext ? window.SillyTavern.getContext() : null;
-        try {
-            if (ctx && ctx.Popup) {
-                const choice = await ctx.Popup.show.confirm(
-                    '同步完成',
-                    `已拉取 ${count} 项。现在刷新页面，让酒馆重新读取角色卡、世界书这些内容吗？`,
-                    { okButton: '立即刷新', cancelButton: '稍后', defaultResult: ctx.POPUP_RESULT ? ctx.POPUP_RESULT.NEGATIVE : 0 },
-                );
-                if (ctx.POPUP_RESULT && choice === ctx.POPUP_RESULT.AFFIRMATIVE) location.reload();
-                return;
-            }
-        } catch { /* 弹窗不可用就退回到 confirm */ }
-        if (confirm(`已拉取 ${count} 项，现在刷新页面吗？`)) location.reload();
-    }
 
     allBtn.addEventListener('click', () => {
         const selectable = state.categories
