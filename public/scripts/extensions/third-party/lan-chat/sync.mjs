@@ -108,13 +108,6 @@ export function mountSync(view, api, options = {}) {
     function updateFooter() {
         let count = 0, bytes = 0;
         for (const cat of state.categories) {
-            if (cat.id === 'chats') {
-                renderChatGroups(list, cat);
-                card.append(list);
-                body.append(card);
-                continue;
-            }
-
             for (const item of cat.items) {
                 if (!state.picked.has(item.path)) continue;
                 count += 1; bytes += item.size || 0;
@@ -157,6 +150,12 @@ export function mountSync(view, api, options = {}) {
 
             const list = document.createElement('div');
             list.className = 'tp-items';
+            if (cat.id === 'chats') {
+                renderChatGroups(list, cat);
+                card.append(list);
+                body.append(card);
+                continue;
+            }
             for (const item of cat.items) {
                 const label = document.createElement('label');
                 label.className = 'tp-item';
