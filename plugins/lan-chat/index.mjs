@@ -295,7 +295,7 @@ export function init(router) {
             let result;
             switch(b.op) {
                 case 'status': result={addresses:Object.values(os.networkInterfaces()).flat().filter(x=>local(x.address)&&!x.internal).map(x=>x.address+':'+port),
-                    devices:devices.map(({id,ip,port})=>({id,ip,port})),cards:cards(),chats:list(),inbox:[...inbox].map(([id,{card,file}])=>({id,card,file}))};break;
+                    devices:devices.map(({id,ip,port,name})=>({id,ip,port,name})),cards:cards(),chats:list(),inbox:[...inbox].map(([id,{card,file}])=>({id,card,file}))};break;
                 case 'discover': found.clear();udp.send('st-lan-chat?',47322,'239.255.47.32');await new Promise(r=>setTimeout(r,850));result=[...found.keys()];break;
                 case 'invite': invitation={secret:randomBytes(24).toString('hex'),until:Date.now()+120000};result=invitation.secret;break;
                 case 'pin-start': {
@@ -317,6 +317,15 @@ export function init(router) {
                     save([...devices,{...link,...address}]); result={message:'已配对'};break;
                 }
                 case 'forget': save(devices.filter(x=>x.id!==b.peer));result={message:'已解除'};break;
+                case 'rename': {
+                    const target=devices.find(x=>x.id===b.peer);
+                    requireValue(target,'设备不存在');
+                    const name=String(b.name||'').trim().slice(0,40);
+                    target.name=name;
+                    save([...devices]);
+                    result={message:name?('备注已改为「'+name+'」'):'已清除备注'};
+                    break;
+                }
                 case 'remote': result=await call(peer,{op:'list'});break;
                 case 'tree': result=scanContent(dirs.root);break;
                 case 'compare': {

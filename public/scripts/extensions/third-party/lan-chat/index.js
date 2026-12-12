@@ -21,7 +21,11 @@ jQuery(() => {
     let busy = false;
 
     const peer = () => state.devices.find(d => d.id === selected) || null;
-    const peerLabel = () => peer() ? peer().ip + ':' + peer().port : '';
+    const peerLabel = () => {
+        const p = peer();
+        if (!p) return '';
+        return p.name ? `${p.name} · ${p.ip}:${p.port}` : `${p.ip}:${p.port}`;
+    };
 
     /* ---------------- 设备 ---------------- */
     const deviceView = disclosure(view.content, '设备', true);
@@ -87,7 +91,8 @@ jQuery(() => {
         row.className = 'flex-container flexFlowColumn';
         const select = document.createElement('select');
         select.className = 'text_pole';
-        state.devices.forEach(d => select.add(new Option(d.ip + ':' + d.port, d.id)));
+        state.devices.forEach(d => select.add(new Option(
+            d.name ? `${d.name} · ${d.ip}:${d.port}` : `${d.ip}:${d.port}`, d.id)));
         if (!peer()) selected = state.devices[0].id;
         select.value = selected;
         select.onchange = () => {
@@ -100,6 +105,15 @@ jQuery(() => {
         deviceBody.append(row);
         const more = disclosure(deviceBody, '配对新的设备');
         pairing(more.content);
+        action(deviceBody, '改备注', async () => {
+            const current = peer();
+            if (!current) throw Error('先选一台设备');
+            const name = prompt('给这台设备起个名字（留空则清除）', current.name || '');
+            if (name === null) return;
+            const result = await api('rename', { peer: selected, name });
+            await refresh();
+            return result;
+        });
         action(deviceBody, '解除当前设备', async () => {
             if (!confirm('解除与当前设备的配对？')) return;
             await api('forget', { peer: selected });
