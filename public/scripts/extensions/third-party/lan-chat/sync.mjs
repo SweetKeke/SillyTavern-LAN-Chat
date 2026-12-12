@@ -1,0 +1,164 @@
+/*
+ * 内容同步面板：从另一台酒馆读清单，按类别显示差异，勾选后拉取。
+ * 设备由外层「设备」区统一选择，这里只负责内容。
+ */
+
+export function mountSync(view, api, options = {}) {
+    const getPeer = options.getPeer || (() => null);
+
+    const wrap = document.createElement('div');
+    wrap.id = 'tp-panel';
+    view.content.append(wrap);
+
+    const state = { categories: [], picked: new Set() };
+
+    wrap.innerHTML = `
+      <div class="tp-head">
+        <button class="tp-btn tp-btn-ghost tp-refresh"><i class="fa-solid fa-rotate"></i> 检查更新</button>
+        <span class="tp-peer-name"></span>
+      </div>
+      <div class="tp-progress" hidden><i></i></div>
+      <div class="tp-body"><div class="tp-empty">配对设备后点「检查更新」，读取对方的内容清单。</div></div>
+      <div class="tp-foot">
+        <div class="tp-sum">未选择任何内容</div>
+        <button class="tp-btn tp-btn-primary" disabled>拉取到本机</button>
+      </div>`;
+
+    const $ = sel => wrap.querySelector(sel);
+    const body = $('.tp-body');
+    const sumEl = $('.tp-sum');
+    const pullBtn = $('.tp-btn-primary');
+    const refreshBtn = $('.tp-refresh');
+    const prog = $('.tp-progress');
+    const peerLabel = $('.tp-peer-name');
+
+    const fmt = bytes => bytes > 1048576 ? (bytes / 1048576).toFixed(1) + ' MB'
+        : bytes > 1024 ? (bytes / 1024).toFixed(0) + ' KB' : (bytes || 0) + ' B';
+
+    function updateFooter() {
+        let count = 0, bytes = 0;
+        for (const cat of state.categories) {
+            for (const item of cat.items) {
+                if (!state.picked.has(item.path)) continue;
+                count += 1; bytes += item.size || 0;
+            }
+        }
+        sumEl.innerHTML = count ? `已选 <b>${count}</b> 项 · <b>${fmt(bytes)}</b>` : '未选择任何内容';
+        pullBtn.disabled = count === 0;
+    }
+
+    function render() {
+        body.replaceChildren();
+        if (!state.categories.length) {
+            const empty = document.createElement('div');
+            empty.className = 'tp-empty';
+            empty.textContent = '对方没有比本机新的内容。';
+            body.append(empty);
+            updateFooter();
+            return;
+        }
+        for (const cat of state.categories) {
+            const card = document.createElement('article');
+            card.className = 'tp-cat' + (cat.add ? ' is-dirty' : '');
+            const head = document.createElement('button');
+            head.className = 'tp-cat-head';
+            head.type = 'button';
+            head.innerHTML = `<i class="tp-ico fa-solid fa-folder"></i><span class="tp-cat-name">${cat.label}</span>`
+                + (cat.add ? `<span class="tp-pill tp-add">+${cat.add}</span>` : '')
+                + (cat.mod ? `<span class="tp-pill tp-mod">~${cat.mod}</span>` : '')
+                + (cat.del ? `<span class="tp-pill tp-del">-${cat.del}</span>` : '')
+                + '<i class="tp-chev fa-solid fa-chevron-down"></i>';
+            head.addEventListener('click', () => card.classList.toggle('is-open'));
+            card.append(head);
+
+            const list = document.createElement('div');
+            list.className = 'tp-items';
+            for (const item of cat.items) {
+                const label = document.createElement('label');
+                label.className = 'tp-item';
+                const box = document.createElement('input');
+                box.type = 'checkbox';
+                box.checked = state.picked.has(item.path);
+                box.addEventListener('change', () => {
+                    if (box.checked) state.picked.add(item.path); else state.picked.delete(item.path);
+                    updateFooter();
+                });
+                label.append(box);
+                label.append(Object.assign(document.createElement('span'), { className: 'tp-item-name', textContent: item.name }));
+                label.append(Object.assign(document.createElement('span'), {
+                    className: 'tp-item-meta',
+                    textContent: `${fmt(item.size)} · ${item.status === 'add' ? '新增' : '修改'}`,
+                }));
+                list.append(label);
+            }
+            for (const gone of cat.deleted) {
+                const label = document.createElement('label');
+                label.className = 'tp-item is-del';
+                label.append(Object.assign(document.createElement('span'), { className: 'tp-item-name', textContent: gone.name }));
+                label.append(Object.assign(document.createElement('span'), { className: 'tp-item-meta', textContent: '已删除 · 仅提示' }));
+                list.append(label);
+            }
+            card.append(list);
+            body.append(card);
+        }
+        updateFooter();
+    }
+
+    async function check() {
+        const peer = getPeer();
+        if (!peer) {
+            peerLabel.textContent = '';
+            body.replaceChildren(Object.assign(document.createElement('div'), {
+                className: 'tp-empty', textContent: '还没有配对设备，先在下面「设备」里配一台。',
+            }));
+            return;
+        }
+        peerLabel.textContent = peer.label || '';
+        refreshBtn.disabled = true;
+        prog.hidden = false;
+        prog.firstElementChild.style.width = '40%';
+        try {
+            const result = await api('compare', { peer: peer.id });
+            state.categories = result.categories || [];
+            state.picked = new Set(state.categories.flatMap(c => c.items.map(i => i.path)));
+            prog.firstElementChild.style.width = '100%';
+            render();
+            if (peerLabel) {
+                const total = state.categories.reduce((n, c) => n + c.add + c.mod, 0);
+                peerLabel.textContent = total ? `${peer.label || ''} · ${total} 项更新` : `${peer.label || ''} · 已是最新`;
+            }
+        } catch (error) {
+            body.replaceChildren(Object.assign(document.createElement('div'), {
+                className: 'tp-hint', textContent: '检查失败：' + error.message,
+            }));
+        } finally {
+            prog.hidden = true;
+            prog.firstElementChild.style.width = '0';
+            refreshBtn.disabled = false;
+        }
+    }
+
+    pullBtn.addEventListener('click', async () => {
+        const peer = getPeer();
+        const paths = [...state.picked];
+        if (!peer || !paths.length) return;
+        pullBtn.disabled = true;
+        pullBtn.textContent = '传输中…';
+        try {
+            const result = await api('pull', { peer: peer.id, paths });
+            const ok = result.done?.length || 0;
+            const bad = result.failed?.length || 0;
+            if (bad && window.toastr) toastr.warning(`已拉取 ${ok} 项，${bad} 项失败`);
+            else if (window.toastr) toastr.success(`已拉取 ${ok} 项`);
+            await check();
+        } catch (error) {
+            if (window.toastr) toastr.error('拉取失败：' + error.message);
+        } finally {
+            pullBtn.textContent = '拉取到本机';
+            pullBtn.disabled = false;
+        }
+    });
+
+    refreshBtn.addEventListener('click', check);
+    document.addEventListener('tp-device-change', check);
+}

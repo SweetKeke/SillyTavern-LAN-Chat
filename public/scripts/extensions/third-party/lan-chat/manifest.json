@@ -1,11 +1,11 @@
 {
-  "display_name": "聊天接力",
+  "display_name": "同步",
   "loading_order": 100,
   "requires": [],
   "optional": [],
   "js": "index.js",
   "author": "Codex",
-  "version": "2.2.2",
+  "version": "3.1.0",
   "css": "style.css",
   "hooks": {
     "update": "promptAfterUpdate"

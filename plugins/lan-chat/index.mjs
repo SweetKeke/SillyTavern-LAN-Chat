@@ -4,15 +4,124 @@ import os from 'node:os';
 import net from 'node:net';
 import https from 'node:https';
 import dgram from 'node:dgram';
-import {randomBytes, randomUUID, constants} from 'node:crypto';
+import {randomBytes, randomUUID, constants, createHash} from 'node:crypto';
 
-export const info = {id:'lan-chat', name:'局域网聊天快传', description:'手动传输角色聊天'};
+export const info = {id:'lan-chat', name:'同步', description:'局域网内容同步与聊天收发'};
 const port = Number(process.env.ST_LAN_CHAT_PORT || 47321);
 const limit = 8 * 1024 * 1024;
 const wireLimit = limit * 3 + 65536;
 const options = {minVersion:'TLSv1.2', maxVersion:'TLSv1.2', ciphers:'PSK-AES256-GCM-SHA384', secureOptions:constants.SSL_OP_NO_TICKET};
 let dirs, owner, storeFile, devices, server, udp, invitation;
 const inbox = new Map(), found = new Map();
+
+/* ---------------- 内容同步 ---------------- */
+
+// 每一类：相对用户目录的路径 + 文件匹配 + 是否递归
+const CONTENT = [
+    { id: 'characters', label: '角色卡', dirs: ['characters'], match: /\.(png|json)$/i, deep: true },
+    { id: 'worlds', label: '世界书', dirs: ['worlds'], match: /\.json$/i },
+    { id: 'presets', label: '对话预设', dirs: ['OpenAI Settings'], match: /\.json$/i, deep: true },
+    { id: 'presets-other', label: '其他预设', dirs: ['TextGen Settings', 'KoboldAI Settings', 'NovelAI Settings'], match: /\.json$/i },
+    { id: 'prompts', label: '提示词', dirs: ['sysprompt', 'instruct', 'context', 'reasoning'], match: /\.json$/i },
+    { id: 'quickreplies', label: '快速回复', dirs: ['QuickReplies'], match: /\.json$/i },
+    { id: 'themes', label: '主题', dirs: ['themes'], match: /\.json$/i },
+    { id: 'regex', label: '正则脚本', settings: 'extension_settings.regex' },
+    { id: 'chats', label: '聊天进度', dirs: ['chats'], match: /\.jsonl$/i, deep: true },
+    { id: 'groups', label: '群聊', dirs: ['groups', 'group chats'], match: /\.(jsonl|json)$/i },
+];
+const FILE_LIMIT = 8 * 1024 * 1024;
+
+function walkContent(base, rel, cat, depth = 0, out = []) {
+    if (depth > 4) return out;
+    let rows;
+    try { rows = fs.readdirSync(path.join(base, rel), { withFileTypes: true }); } catch { return out; }
+    for (const row of rows) {
+        const next = path.posix.join(rel, row.name);
+        if (row.isDirectory()) { if (cat.deep) walkContent(base, next, cat, depth + 1, out); continue; }
+        if (!cat.match.test(row.name)) continue;
+        try {
+            const stat = fs.statSync(path.join(base, next));
+            out.push({ path: next, name: row.name, size: stat.size, mtime: Math.round(stat.mtimeMs) });
+        } catch { /* 扫描时消失 */ }
+    }
+    return out;
+}
+
+function scanSettings(base, dotted) {
+    let data;
+    try { data = JSON.parse(fs.readFileSync(path.join(base, 'settings.json'), 'utf8')); } catch { return []; }
+    let node = data;
+    for (const key of dotted.split('.')) { if (!node || typeof node !== 'object') return []; node = node[key]; }
+    return (Array.isArray(node) ? node : []).map((item, i) => {
+        const body = JSON.stringify(item);
+        return {
+            path: dotted + '#' + (item?.id ?? item?.name ?? i),
+            name: item?.name || item?.scriptName || ('条目 ' + (i + 1)),
+            size: Buffer.byteLength(body),
+            hash: createHash('sha1').update(body).digest('hex').slice(0, 12),
+        };
+    });
+}
+
+export function scanContent(base) {
+    const out = {};
+    for (const cat of CONTENT) {
+        const items = [];
+        if (cat.settings) items.push(...scanSettings(base, cat.settings));
+        else for (const dir of cat.dirs) walkContent(base, dir, cat, 0, items);
+        out[cat.id] = { label: cat.label, items };
+    }
+    return out;
+}
+
+// 只允许写进上面这些目录
+function safeTarget(base, rel) {
+    const clean = String(rel).replace(/\\/g, '/');
+    requireValue(clean && !clean.includes('..') && !clean.startsWith('/'), '路径无效');
+    const allowed = CONTENT.flatMap(c => c.dirs || []).some(dir => clean === dir || clean.startsWith(dir + '/'));
+    requireValue(allowed, '不允许写入该路径');
+    return path.join(base, clean);
+}
+
+function writeWithBackup(base, rel, buffer) {
+    const dest = safeTarget(base, rel);
+    fs.mkdirSync(path.dirname(dest), { recursive: true });
+    if (fs.existsSync(dest)) {
+        fs.mkdirSync(dirs.backups, { recursive: true });
+        fs.copyFileSync(dest, path.join(dirs.backups, 'porter-' + randomUUID() + path.extname(dest)), fs.constants.COPYFILE_EXCL);
+    }
+    const tmp = dest + '.' + randomUUID() + '.tmp';
+    fs.writeFileSync(tmp, buffer, { flag: 'wx' });
+    fs.renameSync(tmp, dest);
+}
+
+export function compareTrees(local, remote) {
+    const out = [];
+    for (const [id, remoteCat] of Object.entries(remote)) {
+        const localCat = local[id] || { label: remoteCat.label, items: [] };
+        const mine = new Map(localCat.items.map(item => [item.path, item]));
+        const seen = new Set();
+        const rows = [];
+        for (const item of remoteCat.items) {
+            seen.add(item.path);
+            const own = mine.get(item.path);
+            if (!own) rows.push({ ...item, status: 'add' });
+            else if (item.hash && own.hash && item.hash !== own.hash) rows.push({ ...item, status: 'mod' });
+            else if (item.size !== own.size || Math.abs((item.mtime || 0) - (own.mtime || 0)) > 1000) rows.push({ ...item, status: 'mod' });
+        }
+        const gone = localCat.items.filter(item => !seen.has(item.path));
+        if (rows.length || gone.length) {
+            out.push({
+                id, label: remoteCat.label,
+                add: rows.filter(r => r.status === 'add').length,
+                mod: rows.filter(r => r.status === 'mod').length,
+                del: gone.length,
+                items: rows, deleted: gone,
+            });
+        }
+    }
+    return out.sort((a, b) => (b.add + b.mod) - (a.add + a.mod));
+}
 function requireValue(ok, message) { if (!ok) throw Error(message); }
 function local(ip) {
     return net.isIPv4(ip) && /^(10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.|127\.)/.test(ip);
@@ -99,6 +208,17 @@ async function remote(req,res) {
             if(b.op==='list') result=list();
             else if(b.op==='get') result=readChat(b);
             else if(b.op==='put') result=receive(b);
+            else if(b.op==='tree') result=scanContent(dirs.root);
+            else if(b.op==='file') {
+                const target=safeTarget(dirs.root,b.path), stat=fs.statSync(target);
+                requireValue(stat.isFile() && stat.size<=FILE_LIMIT,'文件过大或不是文件');
+                result={path:b.path,data:fs.readFileSync(target).toString('base64')};
+            }
+            else if(b.op==='apply') {
+                const buf=Buffer.from(String(b.data||''),'base64');
+                requireValue(buf.length>0 && buf.length<=FILE_LIMIT,'文件过大或为空');
+                writeWithBackup(dirs.root,b.path,buf); result={message:'已接收'};
+            }
             else throw Error('未知操作');
         }
         res.end(JSON.stringify(result));
@@ -161,6 +281,37 @@ export function init(router) {
                 }
                 case 'forget': save(devices.filter(x=>x.id!==b.peer));result={message:'已解除'};break;
                 case 'remote': result=await call(peer,{op:'list'});break;
+                case 'tree': result=scanContent(dirs.root);break;
+                case 'compare': {
+                    const remote=await call(peer,{op:'tree'});
+                    result={peer:peer.id,categories:compareTrees(scanContent(dirs.root),remote)};
+                    break;
+                }
+                case 'pull': {
+                    const done=[],failed=[];
+                    for(const item of b.paths||[]) {
+                        try {
+                            const got=await call(peer,{op:'file',path:item});
+                            writeWithBackup(dirs.root,item,Buffer.from(got.data,'base64'));
+                            done.push(item);
+                        } catch(e) { failed.push({path:item,error:e.message}); }
+                    }
+                    result={done,failed};
+                    break;
+                }
+                case 'push': {
+                    const done=[],failed=[];
+                    for(const item of b.paths||[]) {
+                        try {
+                            const buf=fs.readFileSync(safeTarget(dirs.root,item));
+                            requireValue(buf.length<=FILE_LIMIT,'文件过大');
+                            await call(peer,{op:'apply',path:item,data:buf.toString('base64')});
+                            done.push(item);
+                        } catch(e) { failed.push({path:item,error:e.message}); }
+                    }
+                    result={done,failed};
+                    break;
+                }
                 case 'pull': result=receive(await call(peer,{op:'get',card:b.card,file:b.file}));break;
                 case 'send': result=await call(peer,{op:'put',...readChat(b)});break;
                 case 'discard': inbox.delete(b.id);result={message:'已丢弃'};break;
@@ -172,4 +323,3 @@ export function init(router) {
     });
 }
 export function exit(){server?.close();udp?.close();}
-
