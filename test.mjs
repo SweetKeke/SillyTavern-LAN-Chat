@@ -4,8 +4,9 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import assert from 'node:assert/strict';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 if (process.argv[2]) {
+    if (process.env.ST_TEST_ROOT) await import(pathToFileURL(path.resolve('src/fetch-patch.js')).href);
     const { init } = await import('./plugins/lan-chat/index.mjs');
     const root = process.argv[2],
         directories = { root };
@@ -36,6 +37,7 @@ if (process.argv[2]) {
         fs.writeFileSync(path.join(dir, 'characters/Card.png'), '');
         fs.writeFileSync(path.join(dir, 'chats/Card/old.jsonl'), data + name.replace(/./g, ' '));
         const proc = fork(fileURLToPath(import.meta.url), [dir], {
+            cwd: process.env.ST_TEST_ROOT || process.cwd(),
             env: { ...process.env, ST_LAN_CHAT_PORT: String(p) },
         });
         children.push(proc);
@@ -123,8 +125,56 @@ if (process.argv[2]) {
                 confirm: true,
             };
         };
-        const req = await inspect(large);
         const send = (r) => a('step41', r);
+        const cursor = (await a('status')).revision;
+        const preset = 'OpenAI Settings/test.json';
+        fs.mkdirSync(path.dirname(path.join(rootB, preset)), { recursive: true });
+        fs.writeFileSync(path.join(rootB, preset), JSON.stringify({ name: 'Test', temperature: 0.8 }));
+        assert.equal((await send(await inspect(preset))).rel, preset);
+        const pulse = await a('watch4', { tab: 'preset', cursor });
+        assert.deepEqual(pulse.changes, [preset]);
+        assert.equal((await a('preset42', { rel: preset })).temperature, 0.8);
+        assert.ok((await a('preset42', { rel: 'settings.json' })).error);
+        assert.deepEqual((await a('watch4', { tab: 'preset', cursor: pulse.revision })).changes, []);
+        const before = (await b('status')).revision;
+        fs.writeFileSync(path.join(rootA, preset), JSON.stringify({ temperature: 0.4 }));
+        assert.equal((await send({ ...(await inspect(preset)), mode: 'push' })).rel, preset);
+        assert.deepEqual((await b('watch4', { tab: 'phone', cursor: before })).changes, [preset]);
+        assert.equal((await b('preset42', { rel: preset })).temperature, 0.4);
+        const card42 = 'characters/Portrait.png',
+            story = 'chats/Portrait/1.jsonl';
+        const png = Buffer.from(
+            'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=',
+            'base64',
+        );
+        const { crc32 } = await import('node:zlib');
+        const text = Buffer.from(
+            'chara\0' + Buffer.from(JSON.stringify({ name: 'Portrait', description: 'demo' })).toString('base64'),
+        );
+        const chunk = Buffer.alloc(text.length + 12);
+        chunk.writeUInt32BE(text.length);
+        chunk.write('tEXt', 4);
+        text.copy(chunk, 8);
+        chunk.writeUInt32BE(crc32(chunk.subarray(4, -4)), chunk.length - 4);
+        const original = Buffer.concat([png.subarray(0, -12), chunk, png.subarray(-12)]);
+        fs.writeFileSync(path.join(rootB, card42), original);
+        fs.mkdirSync(path.dirname(path.join(rootB, story)), { recursive: true });
+        fs.writeFileSync(path.join(rootB, story), base);
+        const spec = await inspect(card42);
+        assert.ok((await a('thumbnail42', { peer, rel: preset, hash: spec.theirs })).error);
+        if (process.env.ST_TEST_ROOT) {
+            const t = await a('thumbnail42', { peer, rel: card42, hash: spec.theirs });
+            assert(t.jpeg?.startsWith('/9j/'), t.error);
+            console.log('PASS PNG to JPEG thumbnail with real SillyTavern Jimp', t.jpeg.length);
+        }
+        assert.equal((await send(spec)).rel, card42);
+        assert.deepEqual(fs.readFileSync(path.join(rootA, card42)), original);
+        assert.equal((await send(await inspect(story))).rel, story);
+        assert.equal(fs.readFileSync(path.join(rootA, story), 'utf8'), base);
+        console.log('PASS PNG metadata + chat and receiving preset notifications in both directions');
+
+        const req = await inspect(large);
+
         const first = await send(req);
         assert.equal(first.offset, unit, JSON.stringify(first));
         assert.ok(!fs.existsSync(dest));

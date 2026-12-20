@@ -121,3 +121,80 @@ q('.check').click();
 await tick();
 assert.match(q('small').textContent, /未读取/);
 console.log('PASS side reversal, filters, missing hashes, empty catalog');
+const { installPreset, companion } = await import('./public/scripts/extensions/third-party/lan-chat/assets.mjs');
+const select = document.createElement('select');
+select.add(new Option('原选择', '0'));
+let triggered = 0;
+select.onchange = () => triggered++;
+const presets = [{ temperature: 1 }],
+    preset_names = { 原选择: 0 },
+    editing = { temperature: 1.8 };
+const ctx = {
+    getPresetManager: () => ({
+        select: { 0: select },
+        getPresetList: () => ({ presets, preset_names, settings: editing }),
+    }),
+};
+installPreset(ctx, 'OpenAI Settings/新预设.json', { temperature: 0.6 });
+installPreset(ctx, 'OpenAI Settings/新预设.json', { temperature: 0.5 });
+installPreset(ctx, 'OpenAI Settings/原选择.json', { temperature: 0.9 });
+assert.equal(select.options.length, 2);
+assert.equal(select.value, '0');
+assert.equal(triggered, 0);
+assert.equal(presets[1].temperature, 0.5);
+assert.equal(editing.temperature, 1.8);
+const card = { ...resource, path: 'characters/Card.png', size: 40 };
+assert(companion([{ path: card.path, a: card }], item, 'push').card);
+assert(!companion([{ path: card.path, a: card, b: card }], item, 'pull').card);
+const operations = [];
+let promptText = '';
+globalThis.confirm = (t) => {
+    promptText = t;
+    return true;
+};
+globalThis.fetch = async (_, req) => {
+    const x = JSON.parse(req.body);
+    if (x.op === 'step41') {
+        operations.push(x.rel);
+        return Response.json({ rel: x.rel, offset: x.size, size: x.size, message: '已保存' });
+    }
+    if (x.op === 'catalog4')
+        return Response.json({
+            local: { resources42: true, chunkSize: 5242880, items: [] },
+            other: { resources42: true, chunkSize: 5242880, items: [card, { ...item, size: 40 }] },
+        });
+    if (x.op === 'preview41') return Response.json({ state: 'receive', left: [], right: [] });
+    if (x.op === 'thumbnail42') return Response.json({ jpeg: '/9j/test' });
+    return Response.json({});
+};
+q('.check').click();
+await tick();
+assert(q('.row img').src.startsWith('data:image/jpeg'));
+q('nav button').click();
+await tick();
+assert.match(q('footer .primary').textContent, /PNG/);
+q('footer .primary').click();
+await tick();
+assert.deepEqual(operations, [card.path, item.path]);
+assert.match(promptText, /Card.png/);
+console.log('PASS preset list, preserve selection and edits, PNG preview and card before chat');
+let seen = false;
+globalThis.SillyTavern.getContext = () => ({ ...ctx, getRequestHeaders: () => ({}) });
+globalThis.fetch = async (_, req) => {
+    const data = JSON.parse(req.body);
+    if (data.op === 'watch4')
+        return Response.json({ revision: 9, changes: data.cursor === 9 ? [] : ['OpenAI Settings/接收预设.json'] });
+    if (data.op === 'preset42') {
+        seen = true;
+        return Response.json({ temperature: 0.77 });
+    }
+    return Response.json({ local: { items: [] }, other: { items: [] } });
+};
+q('.check').click();
+await tick();
+assert(seen);
+assert.equal(select.options.length, 3);
+assert.equal(select.value, '0');
+assert.equal(presets[2].temperature, 0.77);
+assert.equal(triggered, 0);
+console.log('PASS live preset notification in receiver tab');

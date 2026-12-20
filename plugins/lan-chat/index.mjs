@@ -1,3 +1,4 @@
+import { pathToFileURL } from 'node:url';
 import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
@@ -281,11 +282,98 @@ async function body(stream) {
 }
 
 const digest = (bytes) => createHash('sha256').update(bytes).digest('hex');
+
+// One revision per changed resource, shared by all open browser tabs.
+const changes = new Map();
+let revision = 0;
+const presetPath = /^(OpenAI Settings|TextGen Settings|KoboldAI Settings|NovelAI Settings)\/[^/]+\.json$/i;
+const cardPath = /^characters\/[^/]+\.png$/i;
+function changedResource(rel) {
+    if (!presetPath.test(rel) && !cardPath.test(rel)) return;
+    changes.set(rel, ++revision);
+}
+function changesSince(cursor) {
+    return { revision, changes: [...changes].filter(([, n]) => n > cursor).map(([rel]) => rel) };
+}
+function localPreset(rel) {
+    requireValue(typeof rel === 'string' && presetPath.test(rel), '请选择预设');
+    const f = allowedFile(rel);
+    requireValue(fs.statSync(f).size <= limit, '超大预设请刷新页面加载');
+    return JSON.parse(fs.readFileSync(f, 'utf8'));
+}
+
+// Decode only image chunks. Large character metadata must never enter the thumbnail.
+function artwork(file) {
+    const fd = fs.openSync(file, 'r');
+    const size = fs.fstatSync(fd).size;
+    function read(pos, n) {
+        const buf = Buffer.alloc(n);
+        requireValue(fs.readSync(fd, buf, 0, n, pos) === n, '图片不完整');
+        return buf;
+    }
+    try {
+        const signature = read(0, 8);
+        requireValue(signature.toString('hex') === '89504e470d0a1a0a', '不是 PNG');
+        const parts = [signature];
+        let pos = 8,
+            used = 0;
+        for (let i = 0; i < 16384 && pos + 12 <= size; i++) {
+            const header = read(pos, 8),
+                length = header.readUInt32BE(),
+                type = header.toString('latin1', 4);
+            requireValue(pos + 12 + length <= size, '图片不完整');
+            if (i === 0) {
+                requireValue(type === 'IHDR' && length === 13, '无效的 PNG 文件头');
+                const dims = read(pos + 8, 8),
+                    w = dims.readUInt32BE(),
+                    h = dims.readUInt32BE(4);
+                requireValue(w && h && w <= 8192 && h <= 8192 && w * h <= 12000000, '图片尺寸超出预览限制');
+            }
+            if (['IHDR', 'PLTE', 'tRNS', 'IDAT', 'IEND'].includes(type)) {
+                requireValue(type !== 'IHDR' || i === 0, '重复图片头');
+                used += length + 12;
+                requireValue(used <= 24 * 1024 * 1024, '图片过大，暂不预览');
+                parts.push(read(pos, length + 12));
+            }
+            if (type === 'IEND') return Buffer.concat(parts);
+            pos += length + 12;
+        }
+        throw Error('图片缺少结束标记');
+    } finally {
+        fs.closeSync(fd);
+    }
+}
+let thumbnailQueue = Promise.resolve();
+const thumbnails = new Map();
+async function thumbnail(rel, hash) {
+    requireValue(
+        typeof rel === 'string' && cardPath.test(rel) && typeof hash === 'string' && hash.length === 64,
+        '无效的角色卡',
+    );
+    sourceInfo(rel, hash);
+    if (thumbnails.has(hash)) return thumbnails.get(hash);
+    const { Jimp, JimpMime } = await import(pathToFileURL(path.join(process.cwd(), 'src', 'jimp.js')).href);
+    const image = await Jimp.read(artwork(allowedFile(rel)));
+    image.scaleToFit({ w: 240, h: 320 });
+    const bytes = await image.getBuffer(JimpMime.jpeg, { quality: 82, jpegColorSpace: 'ycbcr' });
+    requireValue(bytes.length <= 256 * 1024, '缩略图太大');
+    sourceInfo(rel, hash);
+    const result = { jpeg: bytes.toString('base64') };
+    if (thumbnails.size >= 64) thumbnails.delete(thumbnails.keys().next().value);
+    thumbnails.set(hash, result);
+    return result;
+}
+function queuedThumb(rel, hash) {
+    const job = thumbnailQueue.then(() => thumbnail(rel, hash));
+    thumbnailQueue = job.catch(() => {});
+    return job;
+}
+
 const readers = new Map();
 function watch(b) {
     for (const [key, entry] of readers) if (Date.now() - entry.time > 45000) readers.delete(key);
     readers.set(String(b.tab), { time: Date.now(), active: b.active, busy: b.busy });
-    return {};
+    return changesSince(Number.isSafeInteger(b.cursor) ? b.cursor : revision);
 }
 function occupied(rel) {
     return [...readers.values()].some((x) => Date.now() - x.time < 45000 && (x.busy || x.active === rel));
@@ -297,6 +385,7 @@ function history() {
     return fs.existsSync(storage()) ? JSON.parse(fs.readFileSync(storage(), 'utf8')) : [];
 }
 function record(item) {
+    changedResource(item.rel);
     const tmp = storage() + '.' + randomUUID();
     fs.writeFileSync(tmp, JSON.stringify([item, ...history()].slice(0, 200)), { mode: 0o600, flag: 'wx' });
     fs.renameSync(tmp, storage());
@@ -357,7 +446,7 @@ function catalog() {
             }
         }
     }
-    return { version: 4, chunkSize: BLOCK, items: result };
+    return { version: 4, resources42: true, chunkSize: BLOCK, items: result };
 }
 function snapshot(rel, expected) {
     const buf = readBytes(rel);
@@ -854,6 +943,7 @@ async function remote(req, res) {
                 }
             }
             if (b.op === 'catalog4') result = catalog();
+            else if (b.op === 'thumb42') result = await queuedThumb(b.rel, b.hash);
             else if (b.op === 'read41') result = readPart(b);
             else if (b.op === 'brief41') result = brief(b.rel, b.hash, b.prefix);
             else if (b.op === 'offset41' || b.op === 'write41') result = remotePart(peer, b);
@@ -1143,6 +1233,8 @@ export function init(router) {
             switch (b.op) {
                 case 'status':
                     result = {
+                        resources42: true,
+                        revision,
                         version: 4,
                         addresses: Object.values(os.networkInterfaces())
                             .flat()
@@ -1208,6 +1300,19 @@ export function init(router) {
                 case 'catalog4': {
                     const other = await call(peer, { op: 'catalog4' });
                     result = { local: catalog(), other };
+                    break;
+                }
+                case 'preset42':
+                    result = localPreset(b.rel);
+                    break;
+                case 'thumbnail42': {
+                    requireValue(cardPath.test(b.rel), '请选择角色 PNG');
+                    const { jpeg } = await call(currentPeer(peer), { op: 'thumb42', rel: b.rel, hash: b.hash });
+                    requireValue(
+                        typeof jpeg === 'string' && jpeg.startsWith('/9j/') && jpeg.length <= 350000,
+                        '缩略图无效',
+                    );
+                    result = { jpeg };
                     break;
                 }
                 case 'step41':

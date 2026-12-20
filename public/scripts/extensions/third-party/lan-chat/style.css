@@ -878,3 +878,28 @@ dialog.lc4.lc-sub.lc-guide[open] {
         padding: 4px 6px;
     }
 }
+
+.lc4 .card-stats > div {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 10px;
+    font-size: 14px;
+}
+.lc4 .card-stats img {
+    order: -1;
+    object-fit: contain;
+    width: 100%;
+    height: clamp(94px, 18dvh, 175px);
+    border-radius: 9px;
+}
+.lc4 .card-stats .monogram {
+    order: -1;
+}
+.lc4 .card-note {
+    background: #f5eef2;
+    color: #77596c;
+    border-radius: 10px;
+    padding: 10px 14px;
+    font-size: 14px;
+}

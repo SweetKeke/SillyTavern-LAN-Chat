@@ -1,4 +1,4 @@
-import { dashboard } from './dashboard.mjs?v=4.1.2';
+import { dashboard } from './dashboard.mjs?v=4.2.0';
 import { disclosure, menuButton } from './native-ui.mjs';
 
 jQuery(() => {
@@ -197,7 +197,7 @@ export function promptAfterUpdate() {
         refreshPrompt = Popup.show
             .confirm(
                 '同步已更新',
-                '刷新网页即可加载界面更新。只有服务端文件有变化时，才需要更新对应文件并重启酒馆。',
+                '请刷新网页。首次使用 4.2 的远端缩略图和预设刷新时，两端需更新 plugins/lan-chat 并重启酒馆。',
                 {
                     okButton: '立即刷新',
                     cancelButton: '稍后刷新',

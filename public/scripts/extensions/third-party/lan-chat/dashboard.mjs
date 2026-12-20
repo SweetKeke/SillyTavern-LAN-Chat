@@ -1,5 +1,6 @@
-import { pages } from './guide.mjs?v=4.1.2';
-import { renderImports } from './sync.mjs?v=4.1.2';
+import { installPreset, companion, portraits } from './assets.mjs?v=4.2.0';
+import { pages } from './guide.mjs?v=4.2.0';
+import { renderImports } from './sync.mjs?v=4.2.0';
 const el = (tag, text = '', cls = '') =>
     Object.assign(document.createElement(tag), { textContent: text, className: cls });
 const btn = (text, fn, cls = '') => Object.assign(el('button', text, cls), { type: 'button', onclick: fn });
@@ -75,14 +76,44 @@ export function dashboard({ api, context, peer, refresh }) {
             ? 'chats/' + avatar.replace(/\.png$/i, '') + '/' + c.chatId + '.jsonl'
             : '';
     };
-    const watch = () =>
-        api('watch4', {
-            tab,
-            active: active(),
-            busy:
-                !!(context().streamingProcessor && !context().streamingProcessor.isFinished) ||
-                !!document.querySelector('#stop_but:not([style*="display: none"])')?.offsetWidth,
-        });
+    let cursor,
+        canPreview = false,
+        hasRefresh = false,
+        monitor;
+    const thumbs = portraits(api);
+    async function poll() {
+        const ctx = context();
+        const busy =
+            !!(ctx.streamingProcessor && !ctx.streamingProcessor.isFinished) ||
+            !!document.querySelector('#stop_but:not([style*="display: none"])')?.offsetWidth;
+        const result = await api('watch4', { tab, active: active(), busy, cursor });
+        if (!result?.changes) return;
+        const presetFiles = result.changes.filter((rel) => rel.toLowerCase().endsWith('.json'));
+        let failed = 0;
+        for (const rel of presetFiles) {
+            try {
+                installPreset(context(), rel, await api('preset42', { rel }));
+            } catch {
+                failed++;
+            }
+        }
+        if (failed) globalThis.toastr?.warning('预设已保存，有 ' + failed + ' 项需刷新网页后显示。');
+        else if (presetFiles.length)
+            globalThis.toastr?.success('已更新 ' + presetFiles.length + ' 项预设，当前选择保持不变');
+        if (result.changes.some((x) => x.endsWith('.png')) && !busy && !active() && !ctx.groupId) {
+            try {
+                await ctx.getCharacters?.();
+            } catch {
+                globalThis.toastr?.info('角色卡已保存，刷新网页后可查看');
+            }
+        }
+        cursor = result.revision;
+    }
+    function watch() {
+        if (!monitor) monitor = poll().finally(() => (monitor = null));
+        return monitor;
+    }
+
     const label = (status) => ($('.connection').textContent = key ? other + ' · ' + status + ' ⌄' : '配对设备 ﹀');
     const error = (e) => notice(e.message || String(e));
     function panel(title, body) {
@@ -203,7 +234,11 @@ export function dashboard({ api, context, peer, refresh }) {
     }
 
     function changed(info) {
-        if (info) version = info.version || 0;
+        if (info) {
+            version = info.version || 0;
+            hasRefresh = !!info.resources42;
+            if (cursor === undefined) cursor = info.revision;
+        }
         const id = peer()?.id || '';
         if (id !== key || !id) {
             modal.classList.remove('detail');
@@ -323,6 +358,7 @@ export function dashboard({ api, context, peer, refresh }) {
             if (target !== key) return;
             const { local, other: remote } = await api('catalog4', { peer: key });
             if (run !== seq) return;
+            canPreview = !!(local.resources42 && remote.resources42);
             compatible = local.chunkSize === 5242880 && remote.chunkSize === 5242880;
             if (!Array.isArray(local.items) || !Array.isArray(remote.items))
                 throw Error('设备清单不完整，请重新检查');
@@ -437,6 +473,7 @@ export function dashboard({ api, context, peer, refresh }) {
         }
     }
     function render() {
+        thumbs.clear();
         const n = ++token;
         drawSummary();
         $('main').hidden = group === 4;
@@ -537,7 +574,7 @@ export function dashboard({ api, context, peer, refresh }) {
                 modal.classList.add('detail');
                 render();
             });
-            if (group === 0) avatar(b, r);
+            if (group === 0 || group === 1) avatar(b, r);
             const body = el('div');
             body.append(
                 el('b', group ? r.path.split('/').pop() : r.path.split('/')[1]),
@@ -563,17 +600,30 @@ export function dashboard({ api, context, peer, refresh }) {
                     ? '需手动核对'
                     : r.diff || '内容不同';
     }
-    function avatar(parent, r) {
+    function avatar(parent, r, side) {
+        const cardTab = r.path.startsWith('characters/');
+        const rel = cardTab ? r.path : 'characters/' + r.path.split('/')[1] + '.png';
+        if (!/^characters\/[^/]+\.png$/i.test(rel)) return;
+        const item = cardTab ? r : rows.find((x) => x.path === rel);
+        const name = rel.split('/')[1];
+        const remote = side === 'b' || (!side && item?.b && (!item.a || (cardTab && !item.same)));
         const img = el('img');
-        img.loading = 'lazy';
         img.alt = '';
-        img.onerror = () => img.replaceWith(el('span', r.path.split('/')[1].slice(0, 1), 'monogram'));
-        img.src = '/thumbnail?type=avatar&file=' + encodeURIComponent(r.path.split('/')[1] + '.png');
-        if (parent.classList.contains('hero')) {
+        img.loading = 'lazy';
+        img.title = remote ? other + ' · ' + name : '本机 · ' + name;
+        img.onerror = () => img.replaceWith(el('span', name.slice(0, 1), 'monogram'));
+        if (parent.classList.contains('hero'))
             img.onload = () => parent.style.setProperty('--portrait', 'url(' + JSON.stringify(img.src) + ')');
-        }
         parent.append(img);
+        if (remote) {
+            if (!canPreview || !item?.b?.hash) {
+                img.onerror();
+                return;
+            }
+            thumbs.show(img, { peer: key, rel, hash: item.b.hash });
+        } else img.src = '/thumbnail?type=avatar&file=' + encodeURIComponent(name) + '&v=' + (item?.a?.hash || '');
     }
+
     function batch() {
         $('footer .batch')?.remove();
         if (picked.size)
@@ -606,7 +656,7 @@ export function dashboard({ api, context, peer, refresh }) {
             chat = !group;
         a.append(btn('‹ 返回列表', () => modal.classList.remove('detail'), 'return'));
         const hero = el('div', '', 'hero');
-        if (chat) avatar(hero, r);
+        if (chat || group === 1) avatar(hero, r);
         const title = el('div');
         title.append(
             el('h2', chat ? r.path.split('/')[1] : r.path.split('/').pop()),
@@ -621,7 +671,15 @@ export function dashboard({ api, context, peer, refresh }) {
         const size = (x) => (!x ? '暂无' : chat ? x.count + ' 条' : Math.ceil(x.size / 1024) + ' KB');
         const stats = el('div', '', 'stats');
         stats.append(el('div', '本机 · ' + size(r.a)), el('div', other + ' · ' + size(r.b)));
+        if (group === 1 && /^characters\/[^/]+\.png$/i.test(r.path)) {
+            if (r.a) avatar(stats.children[0], r, 'a');
+            if (r.b) avatar(stats.children[1], r, 'b');
+            stats.classList.add('card-stats');
+        }
         a.append(stats);
+        if (group === 1 && r.b && !canPreview)
+            a.append(el('small', '远端预览需要两端更新同步服务至 4.2 并重启酒馆。'));
+        if (r.id === 'presets' && !hasRefresh) a.append(el('small', '当前服务版本需要刷新网页才能看到新预设。'));
         let state = 'resource';
         if (chat) {
             const data = r.same
@@ -629,6 +687,16 @@ export function dashboard({ api, context, peer, refresh }) {
                 : await api(compatible ? 'preview41' : 'transfer4', { ...args(r), mode: 'preview' });
             if (n !== token) return;
             state = data.state;
+            if (chat && !r.same) {
+                const plan = companion(rows, r, state === 'behind' || (r.a && !r.b) ? 'push' : 'pull');
+                if (plan.card)
+                    a.append(
+                        el('p', '接收端缺少角色卡，确认后将一并传输 ' + plan.card.path.split('/')[1], 'card-note'),
+                    );
+                else if (plan.different)
+                    a.append(el('p', '两边角色卡不同，传聊天会保留接收端原卡。', 'card-note'));
+            }
+
             r.diff =
                 state === 'fork'
                     ? '剧情分叉或元数据变化'
@@ -657,8 +725,12 @@ export function dashboard({ api, context, peer, refresh }) {
             }
         } else a.append(el('h3', status(r)));
         foot.append(el('small', '覆盖前自动备份'));
-        const action = (text, m, primary = false) =>
+        const action = (text, m, primary = false) => {
+            const plan = companion(rows, r, m);
+            if (plan.card)
+                text = m === 'push' ? '发送聊天和 PNG' : m === 'copy' ? '另存分支和 PNG' : '导入聊天和 PNG';
             foot.append(btn(text, () => act(r, m).catch(error), primary ? 'primary' : ''));
+        };
         if (!r.same) {
             if (chat && r.a && active() === r.path && r.b)
                 a.append(el('small', '当前聊天正在使用，接收时请保留两份，或切到其他聊天再覆盖。'));
@@ -676,13 +748,21 @@ export function dashboard({ api, context, peer, refresh }) {
         batch();
     }
     async function act(r, m) {
+        const plan = companion(rows, r, m);
+        if (plan.problem) throw Error(plan.problem);
+        const prefix = plan.card
+            ? '接收端缺少角色卡，将先传完整 PNG：' + plan.card.path.split('/')[1] + '\n'
+            : plan.different
+              ? '同名角色卡内容不同，将保留接收端原卡，仅传聊天。\n'
+              : '';
         if (
             !confirm(
-                {
-                    copy: '另存为新分支',
-                    push: '发送到' + other + '，如有同名文件会覆盖',
-                    pull: '导入到本机，如有同名文件会覆盖',
-                }[m] +
+                prefix +
+                    {
+                        copy: '另存为新分支',
+                        push: '发送到' + other + '，如有同名文件会覆盖',
+                        pull: '导入到本机，如有同名文件会覆盖',
+                    }[m] +
                     '？\n' +
                     r.path,
             )
@@ -691,11 +771,40 @@ export function dashboard({ api, context, peer, refresh }) {
         const request = args(r);
         await watch();
         if (key !== request.peer) throw Error('设备已切换，请重新选择');
-        const result = await move(r, { ...request, mode: m, confirm: true });
+        if (plan.card) {
+            const direction = m === 'push' ? 'push' : 'pull';
+            await move(plan.card, { ...args(plan.card), mode: direction, confirm: true });
+            if (key !== request.peer) throw Error('已传角色卡，设备已切换，聊天未传输');
+        }
+        let result;
+        try {
+            result = await move(r, { ...request, mode: m, confirm: true });
+        } catch (e) {
+            if (plan.card) {
+                await check(false);
+                throw Error('角色卡已保存，聊天未确认完成：' + e.message);
+            }
+            throw e;
+        }
+        if (key !== request.peer) return;
         await check(false);
-        notice(result.message + ' · ' + result.rel);
-        if (r.id === 'chats' && m !== 'push') await openChat(result.rel);
+        notice((plan.card ? 'PNG 与聊天 · ' : '') + result.message + ' · ' + result.rel);
+        if (r.id === 'chats' && m !== 'push') {
+            try {
+                const name = r.path.split('/')[1] + '.png';
+                if (
+                    !context().characters?.some((x) => x.avatar === name) &&
+                    !context().groupId &&
+                    !document.querySelector('#stop_but')?.offsetWidth
+                )
+                    await context().getCharacters?.();
+                await openChat(result.rel);
+            } catch {
+                notice('文件已保存。暂时无法自动打开，请在角色列表中打开这条聊天。');
+            }
+        }
     }
+
     async function openChat(rel) {
         const [, card, file] = rel.split('/'),
             c = context();
@@ -738,11 +847,12 @@ export function dashboard({ api, context, peer, refresh }) {
     }
     setInterval(() => {
         if (version === 4 && key) watch().catch(() => {});
-    }, 15000);
+    }, 5000);
     setInterval(() => {
         if (key && mode !== 'manual' && !modal.open) check(true);
     }, 300000);
     document.addEventListener('visibilitychange', () => {
+        if (!document.hidden && key && version === 4) watch().catch(() => {});
         if (!document.hidden && key && mode !== 'manual' && !modal.open) check(true);
     });
     return { deviceStatus, deviceBody, changed };
