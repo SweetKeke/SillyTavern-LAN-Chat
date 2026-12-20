@@ -1,0 +1,547 @@
+import { pages } from './guide.mjs';
+import { mountSync } from './sync.mjs';
+const el = (tag, text = '', cls = '') =>
+    Object.assign(document.createElement(tag), { textContent: text, className: cls });
+const btn = (text, fn, cls = '') => Object.assign(el('button', text, cls), { type: 'button', onclick: fn });
+const groups = ['聊天进度', '角色卡', '世界书', '更多资源', '同步历史'];
+const kind = (id) => ({ chats: 0, characters: 1, worlds: 2 })[id] ?? 3;
+const tab = String(Math.random());
+export function dashboard({ api, context, peer, refresh }) {
+    const launch = btn('⇄　同步', open, 'menu_button lc-launch');
+    document.querySelector('#extensions_settings').append(launch);
+    const modal = el('dialog', '', 'lc4');
+    document.body.append(modal);
+    modal.innerHTML = `<header><strong>⇄ 同步</strong><button class="connection"></button><button class="guide" aria-label="首次使用指南" title="首次使用指南">?</button><span></span><button class="check">↻ 检查更新</button><button class="preferences" aria-label="同步偏好">⚙</button><button class="exit" aria-label="关闭">×</button></header><nav></nav><small role="status"></small><main><aside><input type="search" placeholder="搜索角色或文件" aria-label="搜索"><div></div></aside><article></article></main><section hidden></section><footer></footer>`;
+    const $ = (q) => modal.querySelector(q),
+        notice = (t) => ($('small').textContent = t);
+    const deviceBody = el('div'),
+        deviceStatus = el('p'),
+        devices = el('div');
+    devices.append(deviceStatus, deviceBody);
+    const other = /Android|iPhone|iPad/i.test(navigator.userAgent) ? '电脑' : '手机';
+    let legacyKey = '',
+        version = 0,
+        key = '',
+        rows = [],
+        current = '',
+        group = 0,
+        mode = 'manual',
+        pending = false,
+        seq = 0,
+        legacy = false,
+        legacyMounted = false,
+        token = 0;
+    const picked = new Set();
+    const pref = () => 'lan4.mode.' + key;
+    const active = () => {
+        const c = context(),
+            avatar = c.characters?.[c.characterId]?.avatar;
+        return avatar && c.chatId && !c.groupId
+            ? 'chats/' + avatar.replace(/\.png$/i, '') + '/' + c.chatId + '.jsonl'
+            : '';
+    };
+    const watch = () =>
+        api('watch4', {
+            tab,
+            active: active(),
+            busy:
+                !!(context().streamingProcessor && !context().streamingProcessor.isFinished) ||
+                !!document.querySelector('#stop_but:not([style*="display: none"])')?.offsetWidth,
+        });
+    const label = (status) =>
+        ($('.connection').textContent = key ? other + ' · ' + status + ' ﹀' : '配对设备 ﹀');
+    const error = (e) => notice(e.message || String(e));
+    function panel(title, body) {
+        const d = el('dialog', '', 'lc4 lc-sub'),
+            head = el('header');
+        head.append(
+            el('strong', title),
+            el('span'),
+            btn('×', () => d.close()),
+        );
+        d.append(head, body);
+        modal.append(d);
+        d.onclose = () => d.remove();
+        d.showModal();
+        return d;
+    }
+    function settings() {
+        if (!key) return manage();
+        const box = el('div'),
+            d = panel('同步偏好', box);
+        box.append(el('p', '仅对本浏览器与当前设备生效。'));
+        for (const [id, title, detail] of [
+            ['manual', '手动选择', '打开面板时检查，自己决定传输什么。'],
+            ['notify', '更新提醒', '页面打开时每 5 分钟检查，显示差异角标，不传输文件内容。'],
+            [
+                'auto',
+                '自动接收续聊',
+                '每 5 分钟检查，仅接收已建立相同版本、对方只追加消息的聊天。打开中的存档、分叉、新文件及资源仍需手动处理。两端均启用才会双向自动接收。',
+            ],
+        ]) {
+            const row = el('label'),
+                input = el('input');
+            input.type = 'radio';
+            input.name = 'syncMode';
+            input.value = id;
+            input.checked = mode === id;
+            row.append(input, ' ' + title, el('small', detail));
+            box.append(row);
+        }
+        box.append(
+            btn(
+                '保存',
+                () => {
+                    mode = box.querySelector(':checked').value;
+                    localStorage.setItem(pref(), mode);
+                    d.close();
+                    notice('已保存同步偏好');
+                    if (mode !== 'manual') check(false);
+                },
+                'primary',
+            ),
+        );
+    }
+    function manage() {
+        if (!devices.isConnected) {
+            const d = panel('设备管理', devices);
+            refresh();
+            d.addEventListener('close', () => {
+                if (modal.open)
+                    refresh().then(() => {
+                        if (key) check(false);
+                    });
+            });
+        }
+    }
+    function help() {
+        const box = el('div'),
+            d = panel('首次使用指南', box);
+        function page(n) {
+            const body = el('div');
+            body.innerHTML = pages[n][1];
+            const foot = el('footer');
+            foot.append(
+                btn(n ? '上一步' : '关闭', () => (n ? page(n - 1) : d.close())),
+                btn(
+                    n === 3 ? '选择同步方式' : '下一步',
+                    () => {
+                        if (n < 3) return page(n + 1);
+                        d.close();
+                        settings();
+                    },
+                    'primary',
+                ),
+            );
+            box.replaceChildren(
+                el('small', '步骤 ' + (n + 1) + ' / 4'),
+                el('h2', pages[n][0]),
+                body,
+                btn('打开设备管理', () => {
+                    d.close();
+                    manage();
+                }),
+                foot,
+            );
+            d.scrollTop = 0;
+        }
+        page(0);
+    }
+    function changed(info) {
+        if (info) version = info.version || 0;
+        const id = peer()?.id || '';
+        if (id !== key || !id) {
+            key = id;
+            rows = [];
+            current = '';
+            picked.clear();
+            mode = localStorage.getItem(pref()) || 'manual';
+            legacy = false;
+            seq++;
+            token++;
+            launch.textContent = '⇄　同步';
+            label('待检查');
+            if (modal.open) render();
+            if (id && (modal.open || mode !== 'manual')) check(false);
+        }
+        if (info?.error) notice(info.error);
+        if (!key && !modal.querySelector('.lc-sub') && !localStorage.getItem('lan4.guide') && modal.open) {
+            localStorage.setItem('lan4.guide', '1');
+            help();
+        }
+    }
+    function open() {
+        modal.showModal();
+        render();
+        if (!key) refresh();
+        else check(false);
+    }
+    $('.connection').onclick = manage;
+    $('.guide').onclick = help;
+    $('.preferences').onclick = settings;
+    $('.exit').onclick = () => modal.close();
+    $('.check').onclick = () => check(false);
+    $('aside input').oninput = render;
+    groups.forEach((title, i) =>
+        $('nav').append(
+            btn(title, () => {
+                group = i;
+                current = '';
+                picked.clear();
+                $('aside input').value = '';
+                modal.classList.remove('detail');
+                render();
+            }),
+        ),
+    );
+    const args = (r) => ({ peer: key, rel: r.path, mine: r.a?.hash ?? null, theirs: r.b?.hash ?? null });
+    const base = (r) => 'lan4.base.' + key + ':' + r.path;
+    async function check(background) {
+        if (pending) return;
+        if (!key) {
+            notice('请先打开设备菜单进行配对');
+            return;
+        }
+        const run = ++seq;
+        pending = true;
+        const target = key;
+        try {
+            label('连接中');
+            if (!background) notice('正在核对两端内容…');
+            if (version !== 4) throw Error('旧版');
+            await watch();
+            if (target !== key) return;
+            const { local, other: remote } = await api('catalog4', { peer: key });
+            if (run !== seq) return;
+            const map = new Map();
+            for (const [items, side] of [
+                [local.items, 'a'],
+                [remote.items, 'b'],
+            ])
+                for (const item of items) {
+                    const row = map.get(item.path) || { id: item.id, path: item.path };
+                    row[side] = item;
+                    map.set(item.path, row);
+                }
+            rows = [...map.values()].sort(
+                (x, y) => Math.max(y.a?.mtime || 0, y.b?.mtime || 0) - Math.max(x.a?.mtime || 0, x.b?.mtime || 0),
+            );
+            let received = 0;
+            for (const r of rows) {
+                if (run !== seq) return;
+                r.blocked = r.a?.blocked || r.b?.blocked;
+                r.same = !r.blocked && r.a && r.a.hash === r.b?.hash;
+                if (r.id !== 'chats' || r.blocked) continue;
+                if (r.same) {
+                    if (localStorage.getItem(base(r)) !== r.a.hash) localStorage.setItem(base(r), r.a.hash);
+                    continue;
+                }
+                if (!r.a || !r.b) {
+                    localStorage.removeItem(base(r));
+                    continue;
+                }
+                if (
+                    mode === 'auto' &&
+                    r.a.hash === localStorage.getItem(base(r)) &&
+                    r.b.count > r.a.count &&
+                    !r.a.active &&
+                    !r.b.active &&
+                    active() !== r.path &&
+                    Date.now() - r.b.mtime > 15000
+                ) {
+                    try {
+                        await watch();
+                        if (run !== seq || mode !== 'auto') return;
+                        const result = await api('transfer4', { ...args(r), mode: 'auto', baseline: r.a.hash });
+                        if (run !== seq) return;
+                        if (result.rel) {
+                            received++;
+                            r.a = r.b;
+                            r.same = true;
+                            localStorage.setItem(base(r), r.b.hash);
+                        }
+                    } catch {
+                        r.review = true;
+                    }
+                }
+            }
+            legacy = false;
+            label('在线');
+            picked.clear();
+            const count = rows.filter((r) => !r.same).length;
+            launch.textContent = '⇄　同步' + (mode !== 'manual' && count ? '  • ' + count : '');
+            notice(
+                (received ? '已自动接收 ' + received + ' 条存档 · ' : '') +
+                    (count ? count + ' 项差异' : '两端内容一致'),
+            );
+            if (modal.open) render();
+        } catch (e) {
+            if (run !== seq) return;
+            label('未连接');
+            rows = [];
+            picked.clear();
+            if (modal.open && group !== 4) render();
+            if (/旧版|未知操作/.test(e.message)) {
+                legacy = true;
+                notice('版本不一致，已切换到手动导入。请更新两端服务端插件并重启酒馆。');
+                if (modal.open) render();
+            } else notice(e.message + ' · 请检查同一局域网、手机后台及 VPN 直连设置');
+        } finally {
+            pending = false;
+            if (run !== seq && key) check(false);
+        }
+    }
+    function render() {
+        const n = ++token;
+        $('main').hidden = legacy || group === 4;
+        $('section').hidden = !$('main').hidden;
+        $('footer').replaceChildren();
+        [...$('nav').children].forEach((x, i) => x.classList.toggle('chosen', i === group));
+        if (legacy) {
+            if (legacyKey !== key) {
+                legacyMounted = false;
+                legacyKey = key;
+            }
+            if (!legacyMounted) {
+                $('section').replaceChildren();
+                mountSync({ content: $('section') }, api, { getPeer: peer });
+                legacyMounted = true;
+            }
+            return;
+        }
+        if (group === 4) {
+            legacyMounted = false;
+            history(n);
+            return;
+        }
+        const list = $('aside div'),
+            article = $('article');
+        list.replaceChildren();
+        article.replaceChildren();
+        const filtered = rows.filter(
+            (r) => kind(r.id) === group && r.path.toLowerCase().includes($('aside input').value.toLowerCase()),
+        );
+        const selected =
+            filtered.find((r) => r.path === current) || filtered.find((r) => r.path === active()) || filtered[0];
+        if (!selected) {
+            article.textContent = key ? '暂无匹配内容' : '打开顶部设备菜单开始配对，或点 ? 查看教程。';
+            list.textContent = article.textContent;
+            return;
+        }
+        current = selected.path;
+        for (const r of filtered) {
+            const line = el('div', '', 'row' + (r === selected ? ' selected' : ''));
+            if (group && !r.same && !r.blocked && r.b) {
+                const cb = el('input');
+                cb.type = 'checkbox';
+                cb.checked = picked.has(r);
+                cb.onchange = () => {
+                    if (cb.checked) picked.add(r);
+                    else picked.delete(r);
+                    batch();
+                };
+                line.append(cb);
+            }
+            const b = btn('', () => {
+                current = r.path;
+                modal.classList.add('detail');
+                render();
+            });
+            if (group === 0) avatar(b, r);
+            const body = el('div');
+            body.append(
+                el('b', group ? r.path.split('/').pop() : r.path.split('/')[1]),
+                el('small', group ? r.path.split('/')[0] : r.path.split('/').pop().slice(0, -6)),
+                el('small', status(r)),
+            );
+            b.append(body);
+            line.append(b);
+            list.append(line);
+        }
+        detail(selected, n).catch(error);
+    }
+    function status(r) {
+        return r.blocked
+            ? '超出限制或格式异常'
+            : r.same
+              ? '✓ 已同步'
+              : !r.a
+                ? '仅' + other
+                : !r.b
+                  ? '仅本机'
+                  : r.review
+                    ? '需手动核对'
+                    : r.diff || '内容不同';
+    }
+    function avatar(parent, r) {
+        const img = el('img');
+        img.loading = 'lazy';
+        img.alt = '';
+        img.onerror = () => img.remove();
+        img.src = '/thumbnail?type=avatar&file=' + encodeURIComponent(r.path.split('/')[1] + '.png');
+        parent.append(img);
+    }
+    function batch() {
+        $('footer .batch')?.remove();
+        if (picked.size)
+            $('footer').prepend(
+                btn(
+                    '导入所选 ' + picked.size + ' 项',
+                    async () => {
+                        if (!confirm('导入所选资源并备份同名文件？')) return;
+                        const items = [...picked],
+                            id = key,
+                            errors = [];
+                        for (const r of items) {
+                            if (id !== key) break;
+                            try {
+                                await api('transfer4', { ...args(r), mode: 'pull', confirm: true });
+                            } catch (e) {
+                                errors.push(r.path + ' ' + e.message);
+                            }
+                        }
+                        await check(false);
+                        if (errors.length) notice(errors.join(' · '));
+                    },
+                    'batch',
+                ),
+            );
+    }
+    async function detail(r, n) {
+        const a = $('article'),
+            foot = $('footer'),
+            chat = !group;
+        a.append(btn('‹ 返回列表', () => modal.classList.remove('detail'), 'return'));
+        const hero = el('div', '', 'hero');
+        if (chat) avatar(hero, r);
+        const title = el('div');
+        title.append(el('h2', chat ? r.path.split('/')[1] : r.path.split('/').pop()), el('small', r.path));
+        hero.append(title);
+        a.append(hero);
+        if (r.blocked) {
+            a.append('文件超过 8 MiB、格式异常或无法读取，已跳过。');
+            return;
+        }
+        const size = (x) => (!x ? '暂无' : chat ? x.count + ' 条' : Math.ceil(x.size / 1024) + ' KB');
+        const stats = el('div', '', 'stats');
+        stats.append(el('div', '本机 · ' + size(r.a)), el('div', other + ' · ' + size(r.b)));
+        a.append(stats);
+        let state = 'resource';
+        if (chat) {
+            const data = r.same
+                ? { state: 'same', left: [], right: [] }
+                : await api('transfer4', { ...args(r), mode: 'preview' });
+            if (n !== token) return;
+            state = data.state;
+            r.diff =
+                state === 'fork'
+                    ? '剧情分叉或元数据变化'
+                    : state === 'ahead'
+                      ? other + '新增 ' + (r.b.count - r.a.count) + ' 条'
+                      : state === 'behind'
+                        ? '本机新增 ' + (r.a.count - r.b.count) + ' 条'
+                        : '';
+            const sub = $('.selected small:last-child');
+            if (sub) sub.textContent = status(r);
+            a.append(el('h3', status(r)));
+            for (const [name, lines] of [
+                ['本机', data.left],
+                [other, data.right],
+            ]) {
+                if (!lines.length || (name === other && r.same)) continue;
+                a.append(el('small', name + ' · 最近消息'));
+                for (const line of lines)
+                    a.append(el('p', (line.name ? line.name + '　' : '') + line.mes, 'bubble'));
+            }
+        } else a.append(el('h3', status(r)));
+        foot.append(el('small', '覆盖前自动备份'));
+        const action = (text, m, primary = false) =>
+            foot.append(btn(text, () => act(r, m).catch(error), primary ? 'primary' : ''));
+        if (!r.same) {
+            if (chat && r.a && active() === r.path && r.b)
+                a.append(el('small', '当前聊天正在使用，接收时请保留两份，或切到其他聊天再覆盖。'));
+            if (r.b && chat && r.a) action('保留两份', 'copy', state === 'fork');
+            if (r.a && state !== 'fork' && state !== 'ahead')
+                action(r.b ? '覆盖到' + other : '发送到' + other, 'push', state === 'behind');
+            if (r.b && state !== 'fork' && state !== 'behind' && (!chat || active() !== r.path))
+                action(
+                    chat && state === 'ahead' ? '从' + other + '接着聊' : r.a ? '覆盖到本机' : '导入到本机',
+                    'pull',
+                    state !== 'behind',
+                );
+        }
+        if (chat && r.a) foot.append(btn('打开本机聊天', () => openChat(r.path).catch(error)));
+        batch();
+    }
+    async function act(r, m) {
+        if (
+            !confirm(
+                {
+                    copy: '另存为新分支',
+                    push: '发送到' + other + '，如有同名文件会覆盖',
+                    pull: '导入到本机，如有同名文件会覆盖',
+                }[m] +
+                    '？\n' +
+                    r.path,
+            )
+        )
+            return;
+        const request = args(r);
+        await watch();
+        if (key !== request.peer) throw Error('设备已切换，请重新选择');
+        const result = await api('transfer4', { ...request, mode: m, confirm: true });
+        await check(false);
+        notice(result.message + ' · ' + result.rel);
+        if (r.id === 'chats' && m !== 'push') await openChat(result.rel);
+    }
+    async function openChat(rel) {
+        const [, card, file] = rel.split('/'),
+            c = context();
+        const index = c.characters.findIndex((x) => x.avatar === card + '.png');
+        if (index < 0 || c.groupId || document.querySelector('#stop_but')?.offsetWidth)
+            throw Error('请先结束生成、退出群聊并确认角色卡已加载');
+        if (String(index) !== String(c.characterId)) await c.selectCharacterById(String(index));
+        if (context().characters[context().characterId]?.avatar !== card + '.png')
+            throw Error('请手动打开对应角色');
+        await context().openCharacterChat(file.slice(0, -6));
+        modal.close();
+    }
+    async function history(n) {
+        const box = $('section');
+        box.textContent = '读取中…';
+        try {
+            const logs = await api('history4');
+            if (n !== token) return;
+            box.textContent = logs.length ? '本机最近 200 次写入' : '暂无同步历史';
+            for (const item of logs) {
+                const row = el('p', new Date(item.time).toLocaleString() + ' · ' + item.action + ' · ' + item.rel);
+                if (item.before)
+                    row.append(
+                        btn('恢复', async () => {
+                            if (!confirm('恢复覆盖前的版本？')) return;
+                            try {
+                                await watch();
+                                await api('restore4', { id: item.id, confirm: true });
+                                await check(false);
+                            } catch (e) {
+                                error(e);
+                            }
+                        }),
+                    );
+                box.append(row);
+            }
+        } catch (e) {
+            error(e);
+        }
+    }
+    setInterval(() => {
+        if (version === 4 && key) watch().catch(() => {});
+    }, 15000);
+    setInterval(() => {
+        if (key && mode !== 'manual' && !modal.open) check(true);
+    }, 300000);
+    document.addEventListener('visibilitychange', () => {
+        if (!document.hidden && key && mode !== 'manual' && !modal.open) check(true);
+    });
+    return { deviceStatus, deviceBody, changed };
+}

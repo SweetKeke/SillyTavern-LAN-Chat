@@ -280,7 +280,7 @@ export function mountSync(view, api, options = {}) {
         prog.firstElementChild.style.width = '40%';
         try {
             const result = await api('compare', { peer: peer.id });
-            state.categories = result.categories || [];
+            state.categories = (result.categories || []).filter(c=>c.id!=='regex');
             // 默认一个都不勾，自己挑；避免误点「拉取」把整台电脑抄过来
             state.picked = new Set();
             allBtn.hidden = false;
@@ -309,7 +309,8 @@ export function mountSync(view, api, options = {}) {
         pullBtn.disabled = true;
         pullBtn.textContent = '传输中…';
         try {
-            const result = await api('pull', { peer: peer.id, paths });
+            if (!confirm('旧版手动导入可能覆盖同名文件，请先核对进度。继续吗？')) return;
+ const result = await api('pull', { peer: peer.id, paths });
             const ok = result.done?.length || 0;
             const bad = result.failed?.length || 0;
             if (bad && window.toastr) toastr.warning(`已导入 ${ok} 项，${bad} 项失败`);
@@ -334,5 +335,5 @@ export function mountSync(view, api, options = {}) {
         allBtn.textContent = allOn ? '全选' : '清空';
         render();
     });
-    document.addEventListener('tp-device-change', check);
+    check();
 }

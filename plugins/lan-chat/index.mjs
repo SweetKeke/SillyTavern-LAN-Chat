@@ -3,20 +3,32 @@ import path from 'node:path';
 import os from 'node:os';
 import net from 'node:net';
 import https from 'node:https';
+import tls from 'node:tls';
 import dgram from 'node:dgram';
-import {randomBytes, randomUUID, constants, createHash} from 'node:crypto';
+import { randomInt, randomBytes, randomUUID, constants, createHash } from 'node:crypto';
 
-export const info = {id:'lan-chat', name:'同步', description:'局域网内容同步与聊天收发'};
+export const info = { id: 'lan-chat', name: '同步', description: '局域网内容同步与聊天收发' };
 const port = Number(process.env.ST_LAN_CHAT_PORT || 47321);
 const limit = 8 * 1024 * 1024;
 const wireLimit = limit * 3 + 65536;
-const options = {minVersion:'TLSv1.2', maxVersion:'TLSv1.2', ciphers:'PSK-AES256-GCM-SHA384', secureOptions:constants.SSL_OP_NO_TICKET};
+const options = {
+    minVersion: 'TLSv1.2',
+    maxVersion: 'TLSv1.2',
+    ciphers: 'PSK-AES256-GCM-SHA384',
+    secureOptions: constants.SSL_OP_NO_TICKET,
+};
 let dirs, owner, storeFile, devices, server, udp, invitation;
-const inbox = new Map(), found = new Map();
+const inbox = new Map(),
+    found = new Map();
+const reconnecting = new Map();
+let discovery;
 
 // 6 位配对码：一方点「允许配对」显示，另一方手输
 let pin = null;
-const pinKey = code => createHash('sha256').update('st-sync-pin:' + code).digest();
+const pinKey = (code) =>
+    createHash('sha256')
+        .update('st-sync-pin:' + code)
+        .digest();
 
 /* ---------------- 内容同步 ---------------- */
 
@@ -25,7 +37,12 @@ const CONTENT = [
     { id: 'characters', label: '角色卡', dirs: ['characters'], match: /\.(png|json)$/i, deep: true },
     { id: 'worlds', label: '世界书', dirs: ['worlds'], match: /\.json$/i },
     { id: 'presets', label: '对话预设', dirs: ['OpenAI Settings'], match: /\.json$/i, deep: true },
-    { id: 'presets-other', label: '其他预设', dirs: ['TextGen Settings', 'KoboldAI Settings', 'NovelAI Settings'], match: /\.json$/i },
+    {
+        id: 'presets-other',
+        label: '其他预设',
+        dirs: ['TextGen Settings', 'KoboldAI Settings', 'NovelAI Settings'],
+        match: /\.json$/i,
+    },
     { id: 'prompts', label: '提示词', dirs: ['sysprompt', 'instruct', 'context', 'reasoning'], match: /\.json$/i },
     { id: 'quickreplies', label: '快速回复', dirs: ['QuickReplies'], match: /\.json$/i },
     { id: 'themes', label: '主题', dirs: ['themes'], match: /\.json$/i },
@@ -38,29 +55,45 @@ const FILE_LIMIT = 8 * 1024 * 1024;
 function walkContent(base, rel, cat, depth = 0, out = []) {
     if (depth > 4) return out;
     let rows;
-    try { rows = fs.readdirSync(path.join(base, rel), { withFileTypes: true }); } catch { return out; }
+    try {
+        rows = fs.readdirSync(path.join(base, rel), { withFileTypes: true });
+    } catch {
+        return out;
+    }
     for (const row of rows) {
         const next = path.posix.join(rel, row.name);
-        if (row.isDirectory()) { if (cat.deep) walkContent(base, next, cat, depth + 1, out); continue; }
+        if (row.isDirectory()) {
+            if (cat.deep) walkContent(base, next, cat, depth + 1, out);
+            continue;
+        }
         if (!cat.match.test(row.name)) continue;
         try {
             const stat = fs.statSync(path.join(base, next));
             out.push({ path: next, name: row.name, size: stat.size, mtime: Math.round(stat.mtimeMs) });
-        } catch { /* 扫描时消失 */ }
+        } catch {
+            /* 扫描时消失 */
+        }
     }
     return out;
 }
 
 function scanSettings(base, dotted) {
     let data;
-    try { data = JSON.parse(fs.readFileSync(path.join(base, 'settings.json'), 'utf8')); } catch { return []; }
+    try {
+        data = JSON.parse(fs.readFileSync(path.join(base, 'settings.json'), 'utf8'));
+    } catch {
+        return [];
+    }
     let node = data;
-    for (const key of dotted.split('.')) { if (!node || typeof node !== 'object') return []; node = node[key]; }
+    for (const key of dotted.split('.')) {
+        if (!node || typeof node !== 'object') return [];
+        node = node[key];
+    }
     return (Array.isArray(node) ? node : []).map((item, i) => {
         const body = JSON.stringify(item);
         return {
             path: dotted + '#' + (item?.id ?? item?.name ?? i),
-            name: item?.name || item?.scriptName || ('条目 ' + (i + 1)),
+            name: item?.name || item?.scriptName || '条目 ' + (i + 1),
             size: Buffer.byteLength(body),
             hash: createHash('sha1').update(body).digest('hex').slice(0, 12),
         };
@@ -82,7 +115,9 @@ export function scanContent(base) {
 function safeTarget(base, rel) {
     const clean = String(rel).replace(/\\/g, '/');
     requireValue(clean && !clean.includes('..') && !clean.startsWith('/'), '路径无效');
-    const allowed = CONTENT.flatMap(c => c.dirs || []).some(dir => clean === dir || clean.startsWith(dir + '/'));
+    const allowed = CONTENT.flatMap((c) => c.dirs || []).some(
+        (dir) => clean === dir || clean.startsWith(dir + '/'),
+    );
     requireValue(allowed, '不允许写入该路径');
     return path.join(base, clean);
 }
@@ -92,7 +127,11 @@ function writeWithBackup(base, rel, buffer) {
     fs.mkdirSync(path.dirname(dest), { recursive: true });
     if (fs.existsSync(dest)) {
         fs.mkdirSync(dirs.backups, { recursive: true });
-        fs.copyFileSync(dest, path.join(dirs.backups, 'porter-' + randomUUID() + path.extname(dest)), fs.constants.COPYFILE_EXCL);
+        fs.copyFileSync(
+            dest,
+            path.join(dirs.backups, 'porter-' + randomUUID() + path.extname(dest)),
+            fs.constants.COPYFILE_EXCL,
+        );
     }
     const tmp = dest + '.' + randomUUID() + '.tmp';
     fs.writeFileSync(tmp, buffer, { flag: 'wx' });
@@ -103,7 +142,7 @@ export function compareTrees(local, remote) {
     const out = [];
     for (const [id, remoteCat] of Object.entries(remote)) {
         const localCat = local[id] || { label: remoteCat.label, items: [] };
-        const mine = new Map(localCat.items.map(item => [item.path, item]));
+        const mine = new Map(localCat.items.map((item) => [item.path, item]));
         const seen = new Set();
         const rows = [];
         for (const item of remoteCat.items) {
@@ -111,261 +150,806 @@ export function compareTrees(local, remote) {
             const own = mine.get(item.path);
             if (!own) rows.push({ ...item, status: 'add' });
             else if (item.hash && own.hash && item.hash !== own.hash) rows.push({ ...item, status: 'mod' });
-            else if (item.size !== own.size || Math.abs((item.mtime || 0) - (own.mtime || 0)) > 1000) rows.push({ ...item, status: 'mod' });
+            else if (item.size !== own.size || Math.abs((item.mtime || 0) - (own.mtime || 0)) > 1000)
+                rows.push({ ...item, status: 'mod' });
         }
-        const gone = localCat.items.filter(item => !seen.has(item.path));
+        const gone = localCat.items.filter((item) => !seen.has(item.path));
         if (rows.length || gone.length) {
             out.push({
-                id, label: remoteCat.label,
-                add: rows.filter(r => r.status === 'add').length,
-                mod: rows.filter(r => r.status === 'mod').length,
+                id,
+                label: remoteCat.label,
+                add: rows.filter((r) => r.status === 'add').length,
+                mod: rows.filter((r) => r.status === 'mod').length,
                 del: gone.length,
-                items: rows, deleted: gone,
+                items: rows,
+                deleted: gone,
             });
         }
     }
-    return out.sort((a, b) => (b.add + b.mod) - (a.add + a.mod));
+    return out.sort((a, b) => b.add + b.mod - (a.add + a.mod));
 }
-function requireValue(ok, message) { if (!ok) throw Error(message); }
+function requireValue(ok, message) {
+    if (!ok) throw Error(message);
+}
 function local(ip) {
     return net.isIPv4(ip) && /^(10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.|127\.)/.test(ip);
 }
-function endpoint(ip,p) {
-    requireValue(local(ip) && Number.isInteger(p) && p>0 && p<=65535,'请输入私有 IPv4 地址和有效端口');
-    return {ip,port:p};
+function endpoint(ip, p) {
+    requireValue(local(ip) && Number.isInteger(p) && p > 0 && p <= 65535, '请输入私有 IPv4 地址和有效端口');
+    return { ip, port: p };
 }
 function save(next) {
     const tmp = storeFile + '.' + randomUUID();
-    fs.writeFileSync(tmp, JSON.stringify(next), {mode:0o600,flag:'wx'});
-    fs.renameSync(tmp,storeFile);
+    fs.writeFileSync(tmp, JSON.stringify(next), { mode: 0o600, flag: 'wx' });
+    fs.renameSync(tmp, storeFile);
     devices = next;
 }
-function entries(dir) { return fs.readdirSync(dir,{withFileTypes:true}); }
-function cards() { return entries(dirs.characters).filter(x=>x.isFile() && x.name.endsWith('.png')).map(x=>x.name.slice(0,-4)); }
-function folder(card,create=false) {
-    requireValue(cards().includes(card) && card!=='.' && card!=='..' && card,'请选择本机角色');
-    const dir = path.join(dirs.chats,card);
-    if(create && !fs.existsSync(dir)) fs.mkdirSync(dir);
-    if(fs.existsSync(dir)) requireValue(fs.lstatSync(dir).isDirectory(),'角色目录无效');
+function entries(dir) {
+    return fs.readdirSync(dir, { withFileTypes: true });
+}
+function cards() {
+    return entries(dirs.characters)
+        .filter((x) => x.isFile() && x.name.endsWith('.png'))
+        .map((x) => x.name.slice(0, -4));
+}
+function folder(card, create = false) {
+    requireValue(cards().includes(card) && card !== '.' && card !== '..' && card, '请选择本机角色');
+    const dir = path.join(dirs.chats, card);
+    if (create && !fs.existsSync(dir)) fs.mkdirSync(dir);
+    if (fs.existsSync(dir)) requireValue(fs.lstatSync(dir).isDirectory(), '角色目录无效');
     return dir;
 }
 function list() {
-    return cards().flatMap(card=>{
-        const dir=folder(card);
-        return fs.existsSync(dir)?entries(dir).filter(x=>x.isFile() && x.name.endsWith('.jsonl')).map(x=>({card,file:x.name})):[];
+    return cards().flatMap((card) => {
+        const dir = folder(card);
+        return fs.existsSync(dir)
+            ? entries(dir)
+                  .filter((x) => x.isFile() && x.name.endsWith('.jsonl'))
+                  .map((x) => ({ card, file: x.name }))
+            : [];
     });
 }
-function readChat({card,file}) {
-    requireValue(list().some(x=>x.card===card && x.file===file),'存档不存在');
-    const f=path.join(folder(card),file);
-    requireValue(fs.statSync(f).size<=limit,'超过 8 MiB');
-    return {card,file,data:fs.readFileSync(f,'utf8')};
+function readChat({ card, file }) {
+    requireValue(
+        list().some((x) => x.card === card && x.file === file),
+        '存档不存在',
+    );
+    const f = path.join(folder(card), file);
+    requireValue(fs.statSync(f).size <= limit, '超过 8 MiB');
+    return { card, file, data: fs.readFileSync(f, 'utf8') };
 }
 function receive(x) {
-    requireValue(inbox.size<4,'收件箱已满');
-    requireValue(typeof x.card==='string' && typeof x.file==='string' && typeof x.data==='string' && Buffer.byteLength(x.data)<=limit,'无效存档');
-    const lines=x.data.trim().split('\n').map(line=>JSON.parse(line));
-    requireValue(lines.length && lines.every(row=>row && typeof row==='object' && !Array.isArray(row)) && lines.slice(1).every(row=>typeof row.mes==='string'),'无效 JSONL');
-    inbox.set(randomUUID(),{card:x.card,file:x.file,data:x.data});
-    return {message:'已进入接收端收件箱'};
+    requireValue(inbox.size < 4, '收件箱已满');
+    requireValue(
+        typeof x.card === 'string' &&
+            typeof x.file === 'string' &&
+            typeof x.data === 'string' &&
+            Buffer.byteLength(x.data) <= limit,
+        '无效存档',
+    );
+    const lines = x.data
+        .trim()
+        .split('\n')
+        .map((line) => JSON.parse(line));
+    requireValue(
+        lines.length &&
+            lines.every((row) => row && typeof row === 'object' && !Array.isArray(row)) &&
+            lines.slice(1).every((row) => typeof row.mes === 'string'),
+        '无效 JSONL',
+    );
+    inbox.set(randomUUID(), { card: x.card, file: x.file, data: x.data });
+    return { message: '已进入接收端收件箱' };
 }
 function commit(b) {
-    const x=inbox.get(b.id);
-    requireValue(x,'请选择待接收项');
-    const dir=folder(b.card,true);
-    let name='快传-'+randomUUID()+'.jsonl';
-    if(b.replace) {
-        requireValue(b.confirm===true && list().some(y=>y.card===b.card && y.file===b.replace),'覆盖需要确认已有存档');
-        name=b.replace;
+    const x = inbox.get(b.id);
+    requireValue(x, '请选择待接收项');
+    const dir = folder(b.card, true);
+    let name = '快传-' + randomUUID() + '.jsonl';
+    if (b.replace) {
+        requireValue(
+            b.confirm === true && list().some((y) => y.card === b.card && y.file === b.replace),
+            '覆盖需要确认已有存档',
+        );
+        name = b.replace;
     }
-    const dest=path.join(dir,name), tmp=path.join(dir,randomUUID()+'.tmp');
-    fs.writeFileSync(tmp,x.data,{flag:'wx'});
+    const dest = path.join(dir, name),
+        tmp = path.join(dir, randomUUID() + '.tmp');
+    fs.writeFileSync(tmp, x.data, { flag: 'wx' });
     try {
-        if(b.replace) fs.copyFileSync(dest,path.join(dirs.backups,'lan-chat-'+randomUUID()+'.jsonl'),fs.constants.COPYFILE_EXCL);
-        fs.renameSync(tmp,dest);
-    } finally { if(fs.existsSync(tmp)) fs.unlinkSync(tmp); }
+        if (b.replace)
+            fs.copyFileSync(
+                dest,
+                path.join(dirs.backups, 'lan-chat-' + randomUUID() + '.jsonl'),
+                fs.constants.COPYFILE_EXCL,
+            );
+        fs.renameSync(tmp, dest);
+    } finally {
+        if (fs.existsSync(tmp)) fs.unlinkSync(tmp);
+    }
     inbox.delete(b.id);
-    return {message:'已保存 '+name};
+    return { message: '已保存 ' + name };
 }
 async function body(stream) {
-    let n=0; const chunks=[];
-    for await(const chunk of stream) {
-        n+=chunk.length; requireValue(n<=wireLimit,'数据过大'); chunks.push(chunk);
+    let n = 0;
+    const chunks = [];
+    for await (const chunk of stream) {
+        n += chunk.length;
+        requireValue(n <= wireLimit, '数据过大');
+        chunks.push(chunk);
     }
     return JSON.parse(Buffer.concat(chunks).toString());
 }
-function activeInvite() {return invitation && Date.now()<invitation.until;}
-async function remote(req,res) {
+
+const digest = (bytes) => createHash('sha256').update(bytes).digest('hex');
+const readers = new Map();
+function watch(b) {
+    for (const [key, entry] of readers) if (Date.now() - entry.time > 45000) readers.delete(key);
+    readers.set(String(b.tab), { time: Date.now(), active: b.active, busy: b.busy });
+    return {};
+}
+function occupied(rel) {
+    return [...readers.values()].some((x) => Date.now() - x.time < 45000 && (x.busy || x.active === rel));
+}
+function storage() {
+    return path.join(dirs.root, 'lan-chat-history.json');
+}
+function history() {
+    return fs.existsSync(storage()) ? JSON.parse(fs.readFileSync(storage(), 'utf8')) : [];
+}
+function record(item) {
+    const tmp = storage() + '.' + randomUUID();
+    fs.writeFileSync(tmp, JSON.stringify([item, ...history()].slice(0, 200)), { mode: 0o600, flag: 'wx' });
+    fs.renameSync(tmp, storage());
+}
+function allowedFile(rel) {
+    requireValue(
+        typeof rel === 'string' &&
+            !/[\\:\0]/.test(rel) &&
+            rel.split('/').every((s) => s && s !== '.' && s !== '..' && !/[. ]$/.test(s)),
+        '文件路径无效',
+    );
+    const parts = rel.split('/');
+    const cat = CONTENT.find(
+        (c) => c.dirs?.includes(parts[0]) && c.match.test(rel) && (c.deep || parts.length === 2),
+    );
+    requireValue(cat && parts.length >= 2 && parts.length <= 6, '文件类型不支持');
+    let f = dirs.root;
+    for (const s of parts) {
+        f = path.join(f, s);
+        if (fs.existsSync(f)) requireValue(!fs.lstatSync(f).isSymbolicLink(), '不支持链接文件');
+    }
+    return safeTarget(dirs.root, rel);
+}
+function readBytes(rel) {
+    const f = allowedFile(rel);
+    if (!fs.existsSync(f)) return null;
+    requireValue(fs.statSync(f).size <= FILE_LIMIT, '文件超过 8 MiB');
+    return fs.readFileSync(f);
+}
+function parseChat(buf) {
+    const lines = buf
+        .toString('utf8')
+        .trim()
+        .split(/\r?\n/)
+        .map((x) => JSON.parse(x));
+    requireValue(
+        lines[0] &&
+            typeof lines[0] === 'object' &&
+            !Array.isArray(lines[0]) &&
+            lines.slice(1).every((x) => typeof x?.mes === 'string'),
+        '聊天格式无效',
+    );
+    return lines;
+}
+const cache = new Map();
+function catalog() {
+    const result = [];
+    if (cache.size > 20000) cache.clear();
+    for (const [id, cat] of Object.entries(scanContent(dirs.root))) {
+        if (id === 'regex') continue;
+        for (const item of cat.items) {
+            const rel = item.path;
+            try {
+                const stat = fs.statSync(allowedFile(rel));
+                const key = JSON.stringify([stat.size, stat.mtimeMs, stat.ctimeMs, stat.ino]);
+                let row = cache.get(rel);
+                if (row?.key !== key) {
+                    const buf = readBytes(rel);
+                    const count = id === 'chats' ? parseChat(buf).length - 1 : undefined;
+                    row = { key, value: { ...item, id, hash: digest(buf), count } };
+                    cache.set(rel, row);
+                }
+                result.push({ ...row.value, active: occupied(rel) });
+            } catch {
+                result.push({ ...item, id, blocked: true });
+            }
+        }
+    }
+    return { version: 4, items: result };
+}
+function snapshot(rel, expected) {
+    const buf = readBytes(rel);
+    requireValue((buf ? digest(buf) : null) === expected, '存档已变化，请重新检查');
+    return buf;
+}
+function packet(rel, hash) {
+    const bytes = snapshot(rel, hash);
+    requireValue(bytes, '文件不存在');
+    return { data: bytes.toString('base64') };
+}
+export function relationship(left, right) {
+    if (!left) return 'receive';
+    if (!right) return 'send';
+    if (left.equals(right)) return 'same';
+    const a = parseChat(left),
+        b = parseChat(right);
+    if (
+        a.length === b.length ||
+        !a.slice(0, Math.min(a.length, b.length)).every((v, i) => JSON.stringify(v) === JSON.stringify(b[i]))
+    )
+        return 'fork';
+    return a.length < b.length ? 'ahead' : 'behind';
+}
+function preview(buf) {
+    return buf
+        ? parseChat(buf)
+              .slice(1)
+              .slice(-3)
+              .map((x) => ({ name: String(x.name || '').slice(0, 40), mes: x.mes.slice(0, 220) }))
+        : [];
+}
+function writeChecked(rel, bytes, expected, action) {
+    const dest = allowedFile(rel);
+    requireValue(bytes.length && bytes.length <= FILE_LIMIT, '文件为空或太大');
+    if (rel.startsWith('chats/')) {
+        requireValue(rel.split('/').length === 3 && cards().includes(rel.split('/')[1]), '请先导入对应角色卡');
+        parseChat(bytes);
+        requireValue(!occupied(rel), '该聊天正打开或生成中，请切换到其他聊天再试');
+    }
+    if (rel.endsWith('.json')) JSON.parse(bytes.toString('utf8'));
+    const old = snapshot(rel, expected);
+    const id = randomUUID();
+    fs.mkdirSync(path.dirname(dest), { recursive: true });
+    if (old) {
+        fs.mkdirSync(dirs.backups, { recursive: true });
+        fs.writeFileSync(path.join(dirs.backups, 'sync-' + id + '.bak'), old, { flag: 'wx', mode: 0o600 });
+    }
+    const tmp = dest + '.' + id + '.tmp';
     try {
-        requireValue(local(req.socket.remoteAddress) && req.method==='POST','拒绝连接');
-        const b=await body(req);
+        fs.writeFileSync(tmp, bytes, { flag: 'wx' });
+        snapshot(rel, expected);
+        fs.renameSync(tmp, dest);
+    } finally {
+        if (fs.existsSync(tmp)) fs.unlinkSync(tmp);
+    }
+    const result = { id, rel, action, time: Date.now(), before: expected, after: digest(bytes) };
+    try {
+        record(result);
+    } catch {
+        return { message: '文件已保存，但历史记录写入失败', rel };
+    }
+    return { message: '已保存', rel };
+}
+async function transfer(peer, b) {
+    const rel = b.rel;
+    const local = snapshot(rel, b.mine);
+    const chat = rel.startsWith('chats/');
+    if (b.mode === 'push') {
+        requireValue(local && b.confirm === true, '发送前请确认');
+        return call(peer, { op: 'put4', rel, mine: b.theirs, data: local.toString('base64') });
+    }
+    const other = b.theirs
+        ? Buffer.from(
+              (await call(peer, { op: 'file4', rel, hash: b.theirs, automatic: b.mode === 'auto' })).data,
+              'base64',
+          )
+        : null;
+    currentPeer(peer);
+    requireValue(!other || digest(other) === b.theirs, '接收内容不一致');
+    const state = chat ? relationship(local, other) : 'resource';
+    if (b.mode === 'preview')
+        return { state, left: chat ? preview(local) : [], right: chat ? preview(other) : [] };
+    requireValue(other, '对方没有该文件');
+    if (b.mode === 'auto') {
+        requireValue(
+            chat && state === 'ahead' && b.mine && b.mine === b.baseline && !occupied(rel),
+            '不符合自动续聊条件',
+        );
+        return writeChecked(rel, other, b.mine, '自动导入');
+    }
+    requireValue(b.confirm === true, '导入前请确认');
+    if (b.mode === 'copy' && chat) {
+        const target = rel.slice(0, -6) + '-分支-' + randomUUID().slice(0, 8) + '.jsonl';
+        return writeChecked(target, other, null, '保留分支');
+    }
+    requireValue(b.mode === 'pull', '操作无效');
+    return writeChecked(rel, other, b.mine, '导入');
+}
+
+function activeInvite() {
+    return invitation && Date.now() < invitation.until;
+}
+async function remote(req, res) {
+    try {
+        requireValue(local(req.socket.remoteAddress) && req.method === 'POST', '拒绝连接');
+        const b = await body(req);
         let result;
-        if(b.op==='pair') {
-            requireValue(activeInvite() && b.secret===invitation.secret,'配对码已失效');
-            const address=endpoint(req.socket.remoteAddress,b.port);
-            invitation=null;
-            const key=randomBytes(32).toString('hex'), id=randomUUID();
-            save([...devices,{id,key,...address}]); result={id,key};
-        } else if(b.op==='pin') {
-            requireValue(pin && Date.now()<pin.until,'配对码已失效，请让对方重新生成');
+        if (b.op === 'pair') {
+            requireValue(activeInvite() && b.secret === invitation.secret, '配对码已失效');
+            const address = endpoint(req.socket.remoteAddress, b.port);
+            invitation = null;
+            const key = randomBytes(32).toString('hex'),
+                id = randomUUID();
+            save([...devices, { id, key, ...address }]);
+            result = { id, key };
+        } else if (b.op === 'pin') {
+            requireValue(pin && Date.now() < pin.until, '配对码已失效，请让对方重新生成');
             pin.attempts++;
-            requireValue(pin.attempts<=5,'尝试次数过多，请重新生成');
-            requireValue(b.code===pin.code,'配对码不对');
-            const address=endpoint(req.socket.remoteAddress,b.port);
-            const key=randomBytes(32).toString('hex'), id=randomUUID();
-            save([...devices,{id,key,...address}]); pin=null; result={id,key};
+            requireValue(pin.attempts <= 5, '尝试次数过多，请重新生成');
+            requireValue(b.code === pin.code, '配对码不对');
+            const address = endpoint(req.socket.remoteAddress, b.port);
+            const key = randomBytes(32).toString('hex'),
+                id = randomUUID();
+            save([...devices, { id, key, ...address }]);
+            pin = null;
+            result = { id, key };
         } else {
-            const peer=devices.find(x=>x.id===b.id && x.key===b.secret);
-            requireValue(peer,'设备未配对');
-            if(b.op==='list') result=list();
-            else if(b.op==='get') result=readChat(b);
-            else if(b.op==='put') result=receive(b);
-            else if(b.op==='tree') result=scanContent(dirs.root);
-            else if(b.op==='file') {
-                const target=safeTarget(dirs.root,b.path), stat=fs.statSync(target);
-                requireValue(stat.isFile() && stat.size<=FILE_LIMIT,'文件过大或不是文件');
-                result={path:b.path,data:fs.readFileSync(target).toString('base64')};
+            const peer = devices.find((x) => x.id === b.id && x.key === b.secret);
+            requireValue(peer, '设备未配对');
+            // 旧版手机主动发起已认证请求时，也能学到它的新地址。来源端口是临时端口。
+            if (
+                peer.ip !== req.socket.remoteAddress &&
+                !req.socket.remoteAddress.startsWith('127.') &&
+                !req.socket.isSessionReused()
+            ) {
+                try {
+                    remember(peer, { ip: req.socket.remoteAddress, port: peer.port });
+                } catch {
+                    console.warn('[同步] 未能保存来访设备的新地址，保留原记录');
+                }
             }
-            else if(b.op==='apply') {
-                const buf=Buffer.from(String(b.data||''),'base64');
-                requireValue(buf.length>0 && buf.length<=FILE_LIMIT,'文件过大或为空');
-                writeWithBackup(dirs.root,b.path,buf); result={message:'已接收'};
-            }
-            else throw Error('未知操作');
+            if (b.op === 'catalog4') result = catalog();
+            else if (b.op === 'file4') {
+                if (b.automatic) requireValue(!occupied(b.rel), '对方正在聊天');
+                result = packet(b.rel, b.hash);
+            } else if (b.op === 'put4')
+                result = writeChecked(b.rel, Buffer.from(b.data, 'base64'), b.mine, '来自配对设备');
+            else if (b.op === 'list') result = list();
+            else if (b.op === 'get') result = readChat(b);
+            else if (b.op === 'put') result = receive(b);
+            else if (b.op === 'tree') result = scanContent(dirs.root);
+            else if (b.op === 'file') {
+                const target = allowedFile(b.path),
+                    stat = fs.statSync(target);
+                requireValue(stat.isFile() && stat.size <= FILE_LIMIT, '文件过大或不是文件');
+                result = { path: b.path, data: fs.readFileSync(target).toString('base64') };
+            } else if (b.op === 'apply') {
+                const buf = Buffer.from(String(b.data || ''), 'base64');
+                requireValue(buf.length > 0 && buf.length <= FILE_LIMIT, '文件过大或为空');
+                allowedFile(b.path);
+                writeWithBackup(dirs.root, b.path, buf);
+                result = { message: '已接收' };
+            } else throw Error('未知操作');
         }
         res.end(JSON.stringify(result));
-    } catch(e) {res.statusCode=400;res.end(JSON.stringify({error:e.message}));}
+    } catch (e) {
+        res.statusCode = 400;
+        res.end(JSON.stringify({ error: e.message }));
+    }
 }
-function call(peer,b) {
-    return new Promise((resolve,reject)=>{
-        const req=https.request({...options,host:peer.ip,port:peer.port,method:'POST',agent:false,rejectUnauthorized:false,
-            pskCallback:()=>({identity:peer.id,psk:Buffer.from(peer.key,'hex')})},async res=>{
-            try {const value=await body(res); requireValue(res.statusCode===200,value.error); resolve(value);} catch(e){reject(e);}
+// 仅在 TLS 握手前失败时重连。发出操作后即使连接中断也不重放，避免重复写入。
+const beforeHandshake = new WeakSet();
+function connectionOptions(peer) {
+    return {
+        ...options,
+        host: peer.ip,
+        port: peer.port,
+        rejectUnauthorized: false,
+        pskCallback: () => ({ identity: peer.id, psk: Buffer.from(peer.key, 'hex') }),
+    };
+}
+function callOnce(peer, b) {
+    return new Promise((resolve, reject) => {
+        let connected = false;
+        const req = https.request({ ...connectionOptions(peer), method: 'POST', agent: false }, async (res) => {
+            try {
+                const value = await body(res);
+                requireValue(res.statusCode === 200, value.error);
+                resolve(value);
+            } catch (e) {
+                reject(e);
+            }
         });
-        req.on('error',reject); req.setTimeout(15000,()=>req.destroy(Error('连接超时')));
-        req.end(JSON.stringify({...b,id:peer.id,secret:peer.key}));
+        const timer = setTimeout(() => req.destroy(Error('连接握手超时')), 3500);
+        req.once('socket', (s) =>
+            s.once('secureConnect', () => {
+                connected = true;
+                clearTimeout(timer);
+            }),
+        );
+        req.once('close', () => clearTimeout(timer));
+        req.on('error', (e) => {
+            clearTimeout(timer);
+            if (!connected) beforeHandshake.add(e);
+            reject(e);
+        });
+        req.setTimeout(15000, () => req.destroy(Error('连接超时')));
+        req.end(JSON.stringify({ ...b, id: peer.id, secret: peer.key }));
     });
 }
 
-// 带 6 位码去连对方，握手完成后对方会返回长期密钥
-function callPin(address,code,payload) {
-    return new Promise((resolve,reject)=>{
-        const req=https.request({...options,host:address.ip,port:address.port,method:'POST',agent:false,rejectUnauthorized:false,
-            pskCallback:()=>({identity:'pin',psk:pinKey(String(code))})},async res=>{
-            try {const value=await body(res); requireValue(res.statusCode===200,value.error); resolve(value);} catch(e){reject(e);}
+function currentPeer(peer) {
+    const current = devices.find((d) => d.id === peer?.id && d.key === peer.key);
+    requireValue(current, '配对记录已变更，请刷新设备列表');
+    return current;
+}
+function remember(peer, address) {
+    const current = currentPeer(peer);
+    const next = { ...current, ...endpoint(address.ip, address.port) };
+    if (next.ip === current.ip && next.port === current.port) return current;
+    save(devices.map((d) => (d === current ? next : d)));
+    console.info('[同步] 已验证配对设备并更新局域网地址：' + next.ip + ':' + next.port);
+    return next;
+}
+function discoverNearby() {
+    if (!discovery) {
+        found.clear();
+        const send = () => {
+            try {
+                udp.send('st-lan-chat?', 47322, '239.255.47.32', () => {});
+            } catch {
+                /* 允许使用手动地址 */
+            }
+        };
+        send();
+        setTimeout(send, 350);
+        discovery = new Promise((resolve) => setTimeout(() => resolve([...found.keys()]), 950)).finally(() => {
+            discovery = null;
         });
-        req.on('error',reject); req.setTimeout(15000,()=>req.destroy(Error('连不上对方，检查两台是否在同一个 WiFi、对方防火墙是否放行 47321')));
-        req.end(JSON.stringify({...payload,code:String(code)}));
+    }
+    return discovery;
+}
+// 广播回复只是线索。用原配对密钥完成 TLS-PSK 握手，不发送文件、清单或配对码。
+function verifyAddress(peer, address) {
+    return new Promise((resolve) => {
+        let socket,
+            timer,
+            finished = false;
+        const finish = (ok) => {
+            if (finished) return;
+            finished = true;
+            clearTimeout(timer);
+            socket?.destroy();
+            resolve(ok);
+        };
+        try {
+            socket = tls.connect(connectionOptions({ ...peer, ...address }));
+            timer = setTimeout(() => finish(false), 2000);
+            socket.once('secureConnect', () => finish(socket.getCipher()?.name === options.ciphers));
+            socket.once('error', () => finish(false));
+            socket.once('close', () => finish(false));
+        } catch {
+            finish(false);
+        }
+    });
+}
+async function relocate(peer) {
+    const self = new Set(
+        Object.values(os.networkInterfaces())
+            .flat()
+            .map((x) => x.address),
+    );
+    const candidates = new Map();
+    function add(raw) {
+        const [ip, p, extra] = raw.trim().split(':');
+        if (extra !== undefined || !local(ip) || ip.startsWith('127.') || self.has(ip)) return;
+        const destPort = Number(p || peer.port);
+        if (!Number.isInteger(destPort) || destPort < 1 || destPort > 65535) return;
+        if (ip === peer.ip && destPort === peer.port) return;
+        candidates.set(ip + ':' + destPort, { ip, port: destPort });
+    }
+    // 可选的本机提示文件用于路由器屏蔽组播的情况，绝不直接改配对记录。
+    try {
+        add(fs.readFileSync(new URL('./reconnect-address.txt', import.meta.url), 'utf8'));
+    } catch {}
+    for (const raw of await discoverNearby()) add(raw);
+    const changed = () => {
+        const now = currentPeer(peer);
+        return now.ip !== peer.ip || now.port !== peer.port ? now : null;
+    };
+    const list = [...candidates.values()].slice(0, 12);
+    for (let i = 0; i < list.length; i += 4) {
+        const live = changed();
+        if (live) return live;
+        const group = list.slice(i, i + 4);
+        const verified = await Promise.any(
+            group.map(async (address) => {
+                if (await verifyAddress(peer, address)) return address;
+                throw Error('未通过配对验证');
+            }),
+        ).catch(() => null);
+        if (verified) return changed() || remember(peer, verified);
+    }
+    const live = changed();
+    if (live) return live;
+    throw Object.assign(
+        Error(
+            '未找到能通过原配对验证的设备。请打开手机酒馆、确认连接同一局域网，再从手机点一次「检查更新」。原配对已保留。',
+        ),
+        { code: 'PEER_OFFLINE' },
+    );
+}
+async function call(peer, b) {
+    if (b.op === 'pair') return callOnce(peer, b);
+    const current = currentPeer(peer);
+    try {
+        return await callOnce(current, b);
+    } catch (error) {
+        if (!beforeHandshake.has(error)) throw error;
+        const latest = currentPeer(current);
+        if (latest.ip !== current.ip || latest.port !== current.port) return callOnce(latest, b);
+        if (!reconnecting.has(current.id)) {
+            reconnecting.set(
+                current.id,
+                relocate(current).finally(() => reconnecting.delete(current.id)),
+            );
+        }
+        const moved = await reconnecting.get(current.id);
+        return callOnce(currentPeer(moved), b);
+    }
+}
+
+// 带 6 位码去连对方，握手完成后对方会返回长期密钥
+function callPin(address, code, payload) {
+    return new Promise((resolve, reject) => {
+        const req = https.request(
+            {
+                ...options,
+                host: address.ip,
+                port: address.port,
+                method: 'POST',
+                agent: false,
+                rejectUnauthorized: false,
+                pskCallback: () => ({ identity: 'pin', psk: pinKey(String(code)) }),
+            },
+            async (res) => {
+                try {
+                    const value = await body(res);
+                    requireValue(res.statusCode === 200, value.error);
+                    resolve(value);
+                } catch (e) {
+                    reject(e);
+                }
+            },
+        );
+        req.on('error', reject);
+        req.setTimeout(15000, () =>
+            req.destroy(Error('连不上对方，检查两台是否在同一个 WiFi、对方防火墙是否放行 47321')),
+        );
+        req.end(JSON.stringify({ ...payload, code: String(code) }));
     });
 }
 function discover() {
-    udp=dgram.createSocket({type:'udp4',reuseAddr:true});
-    udp.on('error',()=>{});
-    udp.on('message',(msg,r)=>{
-        if(!local(r.address)) return;
-        if(msg.toString()==='st-lan-chat?') udp.send('st-lan-chat!'+port,r.port,r.address);
-        const m=/^st-lan-chat!(\d{1,5})$/.exec(msg.toString());
-        if(m && found.size<128) found.set(r.address+':'+m[1],Date.now());
+    udp = dgram.createSocket({ type: 'udp4', reuseAddr: true });
+    udp.on('error', () => {});
+    udp.on('message', (msg, r) => {
+        if (!local(r.address)) return;
+        if (msg.toString() === 'st-lan-chat?') udp.send('st-lan-chat!' + port, r.port, r.address);
+        const m = /^st-lan-chat!(\d{1,5})$/.exec(msg.toString());
+        if (m && found.size < 128) found.set(r.address + ':' + m[1], Date.now());
     });
-    udp.bind(47322,()=>{try{udp.addMembership('239.255.47.32');udp.setMulticastTTL(1);}catch{}});
+    udp.bind(47322, () => {
+        try {
+            udp.addMembership('239.255.47.32');
+            udp.setMulticastTTL(1);
+        } catch {}
+    });
 }
 let starting;
 async function start(user) {
-    if(owner) {requireValue(owner===user.profile.handle,'此实例已绑定另一用户');return starting;}
-    requireValue(user.profile.admin,'需要本机管理员启用');
-    owner=user.profile.handle; dirs=user.directories;
+    if (owner) {
+        requireValue(owner === user.profile.handle, '此实例已绑定另一用户');
+        return starting;
+    }
+    requireValue(user.profile.admin, '需要本机管理员启用');
+    owner = user.profile.handle;
+    dirs = user.directories;
     try {
-        storeFile=path.join(dirs.root,'lan-chat-devices.json');
-        devices=fs.existsSync(storeFile)?JSON.parse(fs.readFileSync(storeFile,'utf8')):[];
-        server=https.createServer({...options,handshakeTimeout:5000,pskCallback:(_socket,id)=>{
-            if(id==='pin' && pin && Date.now()<pin.until) return pinKey(pin.code);
-            const key=id==='invite' && activeInvite()?invitation.secret:devices.find(x=>x.id===id)?.key;
-            return key?Buffer.from(key,'hex'):null;
-        }},remote);
-        server.maxConnections=12;server.requestTimeout=20000;
-        starting=new Promise((resolve,reject)=>{server.once('error',reject);server.listen(port,'0.0.0.0',resolve);});
-        await starting; discover();
-    } catch(e){owner=null;throw e;}
+        storeFile = path.join(dirs.root, 'lan-chat-devices.json');
+        devices = fs.existsSync(storeFile) ? JSON.parse(fs.readFileSync(storeFile, 'utf8')) : [];
+        server = https.createServer(
+            {
+                ...options,
+                handshakeTimeout: 5000,
+                pskCallback: (_socket, id) => {
+                    if (id === 'pin' && pin && Date.now() < pin.until) return pinKey(pin.code);
+                    const key =
+                        id === 'invite' && activeInvite()
+                            ? invitation.secret
+                            : devices.find((x) => x.id === id)?.key;
+                    return key ? Buffer.from(key, 'hex') : null;
+                },
+            },
+            remote,
+        );
+        server.maxConnections = 12;
+        server.requestTimeout = 20000;
+        starting = new Promise((resolve, reject) => {
+            server.once('error', reject);
+            server.listen(port, '0.0.0.0', resolve);
+        });
+        await starting;
+        discover();
+    } catch (e) {
+        owner = null;
+        throw e;
+    }
 }
 export function init(router) {
-    router.post('/action',async(req,res)=>{
+    router.post('/action', async (req, res) => {
         try {
             await start(req.user);
-            const b=req.body, peer=devices.find(x=>x.id===b.peer);
+            const b = req.body,
+                peer = devices.find((x) => x.id === b.peer);
             let result;
-            switch(b.op) {
-                case 'status': result={addresses:Object.values(os.networkInterfaces()).flat().filter(x=>local(x.address)&&!x.internal).map(x=>x.address+':'+port),
-                    devices:devices.map(({id,ip,port,name})=>({id,ip,port,name})),cards:cards(),chats:list(),inbox:[...inbox].map(([id,{card,file}])=>({id,card,file}))};break;
-                case 'discover': found.clear();udp.send('st-lan-chat?',47322,'239.255.47.32');await new Promise(r=>setTimeout(r,850));result=[...found.keys()];break;
-                case 'invite': invitation={secret:randomBytes(24).toString('hex'),until:Date.now()+120000};result=invitation.secret;break;
+            switch (b.op) {
+                case 'status':
+                    result = {
+                        version: 4,
+                        addresses: Object.values(os.networkInterfaces())
+                            .flat()
+                            .filter((x) => local(x.address) && !x.internal)
+                            .map((x) => x.address + ':' + port),
+                        devices: devices.map(({ id, ip, port, name }) => ({ id, ip, port, name })),
+                        cards: cards(),
+                        chats: list(),
+                        inbox: [...inbox].map(([id, { card, file }]) => ({ id, card, file })),
+                    };
+                    break;
+                case 'discover':
+                    result = await discoverNearby();
+                    break;
+                case 'invite':
+                    invitation = { secret: randomBytes(24).toString('hex'), until: Date.now() + 120000 };
+                    result = invitation.secret;
+                    break;
                 case 'pin-start': {
-                    pin={code:String(Math.floor(100000+Math.random()*900000)),until:Date.now()+120000,attempts:0};
-                    result={code:pin.code,addresses:Object.values(os.networkInterfaces()).flat()
-                        .filter(x=>local(x.address)&&!x.internal).map(x=>x.address+':'+port)};
+                    pin = { code: String(randomInt(100000, 1000000)), until: Date.now() + 120000, attempts: 0 };
+                    result = {
+                        code: pin.code,
+                        addresses: Object.values(os.networkInterfaces())
+                            .flat()
+                            .filter((x) => local(x.address) && !x.internal)
+                            .map((x) => x.address + ':' + port),
+                    };
                     break;
                 }
                 case 'pin-pair': {
-                    const address=endpoint(b.ip,b.port);
-                    const link=await callPin(address,b.code,{op:'pin',port});
-                    save([...devices,{...link,...address}]); result={message:'已配对'};
+                    const address = endpoint(b.ip, b.port);
+                    const link = await callPin(address, b.code, { op: 'pin', port });
+                    save([...devices, { ...link, ...address }]);
+                    result = { message: '已配对' };
                     break;
                 }
                 case 'pair': {
-                    requireValue(/^[0-9a-f]{48}$/.test(b.code),'配对码格式错误');
-                    const address=endpoint(b.ip,b.port);
-                    const link=await call({...address,id:'invite',key:b.code},{op:'pair',port});
-                    save([...devices,{...link,...address}]); result={message:'已配对'};break;
-                }
-                case 'forget': save(devices.filter(x=>x.id!==b.peer));result={message:'已解除'};break;
-                case 'rename': {
-                    const target=devices.find(x=>x.id===b.peer);
-                    requireValue(target,'设备不存在');
-                    const name=String(b.name||'').trim().slice(0,40);
-                    target.name=name;
-                    save([...devices]);
-                    result={message:name?('备注已改为「'+name+'」'):'已清除备注'};
+                    requireValue(/^[0-9a-f]{48}$/.test(b.code), '配对码格式错误');
+                    const address = endpoint(b.ip, b.port);
+                    const link = await call({ ...address, id: 'invite', key: b.code }, { op: 'pair', port });
+                    save([...devices, { ...link, ...address }]);
+                    result = { message: '已配对' };
                     break;
                 }
-                case 'remote': result=await call(peer,{op:'list'});break;
-                case 'tree': result=scanContent(dirs.root);break;
+                case 'forget':
+                    save(devices.filter((x) => x.id !== b.peer));
+                    result = { message: '已解除' };
+                    break;
+                case 'rename': {
+                    const target = devices.find((x) => x.id === b.peer);
+                    requireValue(target, '设备不存在');
+                    const name = String(b.name || '')
+                        .trim()
+                        .slice(0, 40);
+                    target.name = name;
+                    save([...devices]);
+                    result = { message: name ? '备注已改为「' + name + '」' : '已清除备注' };
+                    break;
+                }
+                case 'watch4':
+                    result = watch(b);
+                    break;
+                case 'catalog4': {
+                    const other = await call(peer, { op: 'catalog4' });
+                    result = { local: catalog(), other };
+                    break;
+                }
+                case 'transfer4':
+                    result = await transfer(currentPeer(peer), b);
+                    break;
+                case 'history4':
+                    result = history();
+                    break;
+                case 'restore4': {
+                    const item = history().find((x) => x.id === b.id);
+                    requireValue(item?.before && b.confirm === true, '没有可恢复的备份');
+                    const bytes = fs.readFileSync(path.join(dirs.backups, 'sync-' + item.id + '.bak'));
+                    requireValue(digest(bytes) === item.before, '备份校验失败');
+                    result = writeChecked(item.rel, bytes, item.after, '恢复');
+                    break;
+                }
+                case 'remote':
+                    result = await call(peer, { op: 'list' });
+                    break;
+                case 'tree':
+                    result = scanContent(dirs.root);
+                    break;
                 case 'compare': {
-                    const remote=await call(peer,{op:'tree'});
-                    result={peer:peer.id,categories:compareTrees(scanContent(dirs.root),remote)};
+                    const remote = await call(peer, { op: 'tree' });
+                    result = { peer: peer.id, categories: compareTrees(scanContent(dirs.root), remote) };
                     break;
                 }
                 case 'pull': {
-                    const done=[],failed=[];
-                    for(const item of b.paths||[]) {
-                        try {
-                            const got=await call(peer,{op:'file',path:item});
-                            writeWithBackup(dirs.root,item,Buffer.from(got.data,'base64'));
-                            done.push(item);
-                        } catch(e) { failed.push({path:item,error:e.message}); }
+                    if (!Array.isArray(b.paths)) {
+                        result = receive(await call(peer, { op: 'get', card: b.card, file: b.file }));
+                        break;
                     }
-                    result={done,failed};
+                    const done = [],
+                        failed = [];
+                    let offline;
+                    for (const item of b.paths || []) {
+                        try {
+                            if (offline) throw offline;
+                            allowedFile(item);
+                            const got = await call(peer, { op: 'file', path: item });
+                            writeWithBackup(dirs.root, item, Buffer.from(got.data, 'base64'));
+                            done.push(item);
+                        } catch (e) {
+                            if (e.code === 'PEER_OFFLINE') offline = e;
+                            failed.push({ path: item, error: e.message });
+                        }
+                    }
+                    result = { done, failed };
                     break;
                 }
                 case 'push': {
-                    const done=[],failed=[];
-                    for(const item of b.paths||[]) {
+                    const done = [],
+                        failed = [];
+                    let offline;
+                    for (const item of b.paths || []) {
                         try {
-                            const buf=fs.readFileSync(safeTarget(dirs.root,item));
-                            requireValue(buf.length<=FILE_LIMIT,'文件过大');
-                            await call(peer,{op:'apply',path:item,data:buf.toString('base64')});
+                            if (offline) throw offline;
+                            const buf = fs.readFileSync(allowedFile(item));
+                            requireValue(buf.length <= FILE_LIMIT, '文件过大');
+                            await call(peer, { op: 'apply', path: item, data: buf.toString('base64') });
                             done.push(item);
-                        } catch(e) { failed.push({path:item,error:e.message}); }
+                        } catch (e) {
+                            if (e.code === 'PEER_OFFLINE') offline = e;
+                            failed.push({ path: item, error: e.message });
+                        }
                     }
-                    result={done,failed};
+                    result = { done, failed };
                     break;
                 }
-                case 'pull': result=receive(await call(peer,{op:'get',card:b.card,file:b.file}));break;
-                case 'send': result=await call(peer,{op:'put',...readChat(b)});break;
-                case 'discard': inbox.delete(b.id);result={message:'已丢弃'};break;
-                case 'commit': result=commit(b);break;
-                default: throw Error('未知操作');
+
+                case 'send':
+                    result = await call(peer, { op: 'put', ...readChat(b) });
+                    break;
+                case 'discard':
+                    inbox.delete(b.id);
+                    result = { message: '已丢弃' };
+                    break;
+                case 'commit':
+                    result = commit(b);
+                    break;
+                default:
+                    throw Error('未知操作');
             }
             res.json(result);
-        } catch(e){res.status(400).json({error:e.message});}
+        } catch (e) {
+            res.status(400).json({ error: e.message });
+        }
     });
 }
-export function exit(){server?.close();udp?.close();}
+export function exit() {
+    server?.close();
+    udp?.close();
+}
