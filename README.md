@@ -11,7 +11,7 @@
 
 ## 安装或升级（两台设备都做）
 
-1. 试用 4.1 时请下载 feature/chunked-sync-4.1 分支的 ZIP。解压后，先备份原扩展到酒馆以外的位置，再把包含 manifest.json 的整层内容放入原扩展目录（通常是 public/scripts/extensions/third-party/SillyTavern-LAN-Chat）。不要多套一层目录。直接从默认分支安装仍是 4.0。
+1. 首次安装时，在酒馆「扩展 → 安装扩展」中填入 https://github.com/SweetKeke/SillyTavern-LAN-Chat 。已通过仓库安装的用户可在扩展管理器中更新。手动安装可下载 [main 分支 ZIP](https://github.com/SweetKeke/SillyTavern-LAN-Chat/archive/refs/heads/main.zip)，先将原扩展备份到酒馆目录外，再将包含 manifest.json 的整层内容放入原扩展目录。两种方式都需要完成下一步。
 2. 在安装好的扩展目录中找到 plugins/lan-chat，复制到酒馆根目录的 plugins/lan-chat。最终文件是 `plugins/lan-chat/index.mjs`。升级前把旧文件备份在插件目录之外。已单独安装过服务端插件的用户也要更新这份文件。
 3. 在酒馆根目录 config.yaml 中确认 `enableServerPlugins: true`。Windows 根目录一般含 Start.bat，安卓 Termux 使用实际启动 start.sh 的目录。
 4. 两端都完全重启酒馆再刷新页面。服务端独立于网页扩展加载。旧版会退回手动导入，升级无需清除配对文件。
