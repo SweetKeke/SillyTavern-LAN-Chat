@@ -1,6 +1,6 @@
-import { installPreset, companion, portraits } from './assets.mjs?v=4.2.0';
-import { pages } from './guide.mjs?v=4.2.0';
-import { renderImports } from './sync.mjs?v=4.2.0';
+import { installPreset, companion, portraits } from './assets.mjs?v=4.2.1';
+import { pages } from './guide.mjs?v=4.2.1';
+import { renderImports } from './sync.mjs?v=4.2.1';
 const el = (tag, text = '', cls = '') =>
     Object.assign(document.createElement(tag), { textContent: text, className: cls });
 const btn = (text, fn, cls = '') => Object.assign(el('button', text, cls), { type: 'button', onclick: fn });
@@ -606,9 +606,11 @@ export function dashboard({ api, context, peer, refresh }) {
         if (!/^characters\/[^/]+\.png$/i.test(rel)) return;
         const item = cardTab ? r : rows.find((x) => x.path === rel);
         const name = rel.split('/')[1];
-        const remote = side === 'b' || (!side && item?.b && (!item.a || (cardTab && !item.same)));
+        // The main portrait belongs to this device. Only an explicit comparison
+        // or a missing local card should select the peer's thumbnail.
+        const remote = side === 'b' || (!side && !item?.a && !!item?.b);
         const img = el('img');
-        img.alt = '';
+        img.alt = (remote ? other : '本机') + '卡面 · ' + name;
         img.loading = 'lazy';
         img.title = remote ? other + ' · ' + name : '本机 · ' + name;
         img.onerror = () => img.replaceWith(el('span', name.slice(0, 1), 'monogram'));

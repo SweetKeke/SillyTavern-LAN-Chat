@@ -60,6 +60,11 @@ export function portraits(api) {
             if (!job.img.isConnected) continue;
             busy++;
             const { id, req } = job;
+            if (cache.has(id)) {
+                job.img.src = cache.get(id);
+                busy--;
+                continue;
+            }
             if (!jobs.has(id))
                 jobs.set(
                     id,

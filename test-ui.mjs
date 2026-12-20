@@ -198,3 +198,42 @@ assert.equal(select.value, '0');
 assert.equal(presets[2].temperature, 0.77);
 assert.equal(triggered, 0);
 console.log('PASS live preset notification in receiver tab');
+
+const thumbsRequested = [];
+for (const [a, b] of [
+    ['pc', 'phone'],
+    ['phone', 'pc'],
+    ['only-local', null],
+    [null, 'only-remote'],
+]) {
+    const cards = (hash) => (hash ? [{ ...card, hash }] : []);
+    globalThis.fetch = async (_, req) => {
+        const x = JSON.parse(req.body);
+        if (x.op === 'catalog4')
+            return Response.json({
+                local: { resources42: true, chunkSize: 5242880, items: [...cards(a), item] },
+                other: { resources42: true, chunkSize: 5242880, items: [...cards(b), item] },
+            });
+        if (x.op === 'thumbnail42') {
+            thumbsRequested.push(x.hash);
+            return Response.json({ jpeg: '/9j/' + x.hash });
+        }
+        assert.equal(x.op, 'watch4');
+        return Response.json({});
+    };
+    q('.check').click();
+    await tick();
+    for (const tab of [1, 2]) {
+        q('nav button:nth-child(' + tab + ')').click();
+        await tick();
+        for (const selector of ['.row img', '.hero img']) {
+            const src = q(selector).src;
+            if (a) assert(src.endsWith('file=Card.png&v=' + a), src);
+            else assert(src.startsWith('data:image/jpeg') && src.endsWith(b), src);
+        }
+    }
+    if (a) assert(q('.card-stats div:first-child img').src.endsWith('v=' + a));
+    if (b) assert(q('.card-stats div:last-child img').src.endsWith(b));
+}
+assert.deepEqual(thumbsRequested, ['phone', 'pc', 'only-remote']);
+console.log('PASS local portrait preferred on both devices, comparison and missing-card fallback');
