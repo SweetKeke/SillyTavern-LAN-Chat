@@ -3,10 +3,10 @@
   "loading_order": 100,
   "requires": [],
   "optional": [],
-  "js": "public/scripts/extensions/third-party/lan-chat/index.js",
+  "js": "public/scripts/extensions/third-party/lan-chat/index.js?v=4.1.2",
   "author": "Codex",
-  "version": "4.1.1",
-  "css": "public/scripts/extensions/third-party/lan-chat/style.css",
+  "version": "4.1.2",
+  "css": "public/scripts/extensions/third-party/lan-chat/style.css?v=4.1.2",
   "hooks": {
     "update": "promptAfterUpdate"
   }

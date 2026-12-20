@@ -53,8 +53,10 @@ const tick = () => new Promise((r) => setTimeout(r, 20)),
 await tick();
 q('.lc-launch').click();
 await tick();
-assert.match(q('.lc-sub').textContent, /安装插件|在两台设备/);
-for (let i = 0; i < 3; i++) q('.lc-sub .primary').click();
+assert.match(q('.lc-sub').textContent, /连接手机和电脑/);
+assert(!q('.lc-sub').textContent.includes('安装扩展'));
+q('.guide-tabs button:last-child').click();
+assert.match(q('.lc-sub').textContent, /接着上次/);
 paired = true;
 q('.lc-sub .primary').click();
 await tick();
@@ -73,6 +75,7 @@ modern = true;
 q('.check').click();
 await tick();
 q('nav button:nth-child(2)').click();
+assert.match(q('.lc-counts').textContent, /仅手机 1/);
 q('footer .primary').click();
 await tick();
 assert.equal(q('progress').position, 0.5);
@@ -85,3 +88,36 @@ console.log('PASS progress 50% and completion');
 q('.guide').click();
 assert(q('.lc-sub').open);
 console.log('PASS first open, help, devices, chat, escaping, preferences, history');
+assert.match(q('.guide-body').textContent, /接着上次/);
+q('.lc-sub header button').click();
+const file = (id, hash) => ({ ...resource, path: 'characters/' + id + '.png', hash });
+let local = [file(1, 'a'), file(2, 'b'), file(3, 'c'), file(4, undefined)];
+let remote = [file(2, 'z'), file(3, 'c'), file(5, 'd'), file(6, 'e')];
+globalThis.fetch = async (_, req) =>
+    Response.json(
+        JSON.parse(req.body).op === 'catalog4'
+            ? { local: { chunkSize: 5242880, items: local }, other: { chunkSize: 5242880, items: remote } }
+            : {},
+    );
+for (let i = 0; i < 2; i++) {
+    q('.check').click();
+    await tick();
+    assert.match(q('small').textContent, /4 项差异 · 1 项未核对/);
+    const buttons = [...document.querySelectorAll('.lc-counts button')];
+    assert.deepEqual(
+        buttons.map((x) => x.textContent),
+        ['全部 6', '仅电脑 ' + (i ? 2 : 1), '仅手机 ' + (i ? 1 : 2), '内容不同 1', '内容相同 1', '未核对 1'],
+    );
+    for (const b of buttons) {
+        const n = b.textContent.split(' ')[1];
+        [...document.querySelectorAll('.lc-counts button')].find((x) => x.textContent === b.textContent).click();
+        assert.equal(document.querySelectorAll('.row').length, +n);
+    }
+    [local, remote] = [remote, local];
+}
+local = [];
+remote = [];
+q('.check').click();
+await tick();
+assert.match(q('small').textContent, /未读取/);
+console.log('PASS side reversal, filters, missing hashes, empty catalog');

@@ -1,5 +1,5 @@
-import { pages } from './guide.mjs';
-import { renderImports } from './sync.mjs';
+import { pages } from './guide.mjs?v=4.1.2';
+import { renderImports } from './sync.mjs?v=4.1.2';
 const el = (tag, text = '', cls = '') =>
     Object.assign(document.createElement(tag), { textContent: text, className: cls });
 const btn = (text, fn, cls = '') => Object.assign(el('button', text, cls), { type: 'button', onclick: fn });
@@ -31,6 +31,42 @@ export function dashboard({ api, context, peer, refresh }) {
         legacy = false,
         token = 0;
     const picked = new Set();
+    const here = other === '手机' ? '电脑' : '手机';
+    let filter = 'all';
+    const summary = el('div', '', 'lc-counts');
+    $('small').after(summary);
+    const buckets = [
+        ['a', '仅' + here],
+        ['b', '仅' + other],
+        ['diff', '内容不同'],
+        ['same', '内容相同'],
+        ['blocked', '未核对'],
+    ];
+    function bucket(r) {
+        return r.blocked ? 'blocked' : !r.a ? 'b' : !r.b ? 'a' : r.same ? 'same' : 'diff';
+    }
+    function drawSummary() {
+        summary.replaceChildren();
+        if (legacy || group === 4 || !rows.length) return;
+        const scoped = rows.filter((r) => kind(r.id) === group);
+        if (!scoped.length) return;
+        const counts = { all: scoped.length };
+        for (const r of scoped) counts[bucket(r)] = (counts[bucket(r)] || 0) + 1;
+        if (!counts[filter]) filter = 'all';
+        for (const [id, name] of [['all', '全部'], ...buckets]) {
+            if (!counts[id]) continue;
+            const b = btn(name + ' ' + counts[id], () => {
+                filter = id;
+                current = '';
+                modal.classList.remove('detail');
+                $('aside').scrollTop = 0;
+                render();
+            });
+            b.setAttribute('aria-pressed', String(id === filter));
+            summary.append(b);
+        }
+    }
+
     const pref = () => 'lan4.mode.' + key;
     const active = () => {
         const c = context(),
@@ -113,44 +149,66 @@ export function dashboard({ api, context, peer, refresh }) {
         }
     }
     function help() {
-        const box = el('div'),
-            d = panel('首次使用指南', box);
+        const box = el('div', '', 'guide-content'),
+            d = panel('使用指南', box);
+        d.classList.add('lc-guide');
+        d.querySelector('header button').setAttribute('aria-label', '关闭指南');
         function page(n) {
-            const body = el('div');
-            body.innerHTML = pages[n][1];
-            const foot = el('footer');
+            const info = pages[n],
+                body = el('div', '', 'guide-body'),
+                foot = el('footer');
+            const tabs = el('div', '', 'guide-tabs');
+            ['设备配对', '同步聊天'].forEach((name, i) => {
+                const button = btn(name, () => page(i));
+                button.setAttribute('aria-pressed', String(i === n));
+                tabs.append(button);
+            });
+            body.append(el('h2', info.title));
+            const list = el('ol');
+            for (const [heading, desc] of info.steps) {
+                const row = el('li');
+                row.append(el('b', heading), el('p', desc));
+                list.append(row);
+            }
+            body.append(list);
+            const faq = el('details');
+            faq.append(el('summary', info.faq[0]), el('p', info.faq[1]));
+            body.append(faq);
+            if (!version) {
+                const issue = el('details');
+                issue.append(
+                    el('summary', '同步服务没有启动？'),
+                    el(
+                        'p',
+                        '把扩展中的 plugins/lan-chat 复制到酒馆根目录的 plugins 文件夹，在 config.yaml 中启用 enableServerPlugins: true，再重启酒馆。',
+                    ),
+                );
+                body.append(issue);
+            }
             foot.append(
-                btn(n ? '上一步' : '关闭', () => (n ? page(n - 1) : d.close())),
+                btn(n ? '返回配对' : '查看续聊', () => page(1 - n)),
                 btn(
-                    n === 3 ? '选择同步方式' : '下一步',
+                    n && key ? '同步偏好' : '设备管理',
                     () => {
-                        if (n < 3) return page(n + 1);
                         d.close();
-                        settings();
+                        if (n && key) settings();
+                        else manage();
                     },
                     'primary',
                 ),
             );
-            box.replaceChildren(
-                el('small', '步骤 ' + (n + 1) + ' / 4'),
-                el('h2', pages[n][0]),
-                body,
-                btn('打开设备管理', () => {
-                    d.close();
-                    manage();
-                }),
-                foot,
-            );
-            d.scrollTop = 0;
+            box.replaceChildren(tabs, body, foot);
         }
-        page(0);
+        page(key ? 1 : 0);
     }
+
     function changed(info) {
         if (info) version = info.version || 0;
         const id = peer()?.id || '';
         if (id !== key || !id) {
             modal.classList.remove('detail');
             key = id;
+            filter = 'all';
             rows = [];
             current = '';
             picked.clear();
@@ -185,6 +243,7 @@ export function dashboard({ api, context, peer, refresh }) {
         $('nav').append(
             btn(title, () => {
                 group = i;
+                filter = 'all';
                 $('aside').scrollTop = 0;
                 current = '';
                 picked.clear();
@@ -265,6 +324,8 @@ export function dashboard({ api, context, peer, refresh }) {
             const { local, other: remote } = await api('catalog4', { peer: key });
             if (run !== seq) return;
             compatible = local.chunkSize === 5242880 && remote.chunkSize === 5242880;
+            if (!Array.isArray(local.items) || !Array.isArray(remote.items))
+                throw Error('设备清单不完整，请重新检查');
             const map = new Map();
             for (const [items, side] of [
                 [local.items, 'a'],
@@ -285,7 +346,8 @@ export function dashboard({ api, context, peer, refresh }) {
                     r.a?.blocked ||
                     r.b?.blocked ||
                     (!compatible && Math.max(r.a?.size || 0, r.b?.size || 0) > 8388608);
-                r.same = !r.blocked && r.a && r.a.hash === r.b?.hash;
+                r.blocked = !!(r.blocked || (r.a && !r.a.hash) || (r.b && !r.b.hash));
+                r.same = !!(!r.blocked && r.a && r.b && r.a.hash === r.b.hash);
                 if (r.id !== 'chats' || r.blocked) continue;
                 if (r.same) {
                     if (localStorage.getItem(base(r)) !== r.a.hash) localStorage.setItem(base(r), r.a.hash);
@@ -323,11 +385,19 @@ export function dashboard({ api, context, peer, refresh }) {
             legacy = false;
             label('在线');
             picked.clear();
-            const count = rows.filter((r) => !r.same).length;
+            const skipped = rows.filter((r) => r.blocked).length;
+            const count = rows.filter((r) => !r.same && !r.blocked).length;
             launch.textContent = '⇄　同步' + (mode !== 'manual' && count ? '  • ' + count : '');
             notice(
                 (received ? '已自动接收 ' + received + ' 条存档 · ' : '') +
-                    (count ? count + ' 项差异' : '两端内容一致'),
+                    (!rows.length
+                        ? '未读取到可比较的文件'
+                        : (count
+                              ? '全部分类 · ' + count + ' 项差异'
+                              : skipped
+                                ? '暂无已确认的差异'
+                                : '已核对的 ' + rows.length + ' 个文件内容相同') +
+                          (skipped ? ' · ' + skipped + ' 项未核对' : '')),
             );
             if (modal.open) render();
         } catch (e) {
@@ -368,6 +438,7 @@ export function dashboard({ api, context, peer, refresh }) {
     }
     function render() {
         const n = ++token;
+        drawSummary();
         $('main').hidden = group === 4;
         $('section').hidden = !$('main').hidden;
         $('footer').replaceChildren();
@@ -435,7 +506,10 @@ export function dashboard({ api, context, peer, refresh }) {
         article.replaceChildren();
         article.scrollTop = 0;
         const filtered = rows.filter(
-            (r) => kind(r.id) === group && r.path.toLowerCase().includes($('aside input').value.toLowerCase()),
+            (r) =>
+                kind(r.id) === group &&
+                (filter === 'all' || bucket(r) === filter) &&
+                r.path.toLowerCase().includes($('aside input').value.toLowerCase()),
         );
         const selected =
             filtered.find((r) => r.path === current) || filtered.find((r) => r.path === active()) || filtered[0];
@@ -480,11 +554,11 @@ export function dashboard({ api, context, peer, refresh }) {
         return r.blocked
             ? '超出限制或格式异常'
             : r.same
-              ? '✓ 已同步'
+              ? '此文件内容相同'
               : !r.a
                 ? '仅' + other
                 : !r.b
-                  ? '仅本机'
+                  ? '仅' + here
                   : r.review
                     ? '需手动核对'
                     : r.diff || '内容不同';

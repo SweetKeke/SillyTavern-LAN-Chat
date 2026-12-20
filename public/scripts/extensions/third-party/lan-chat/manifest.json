@@ -3,10 +3,10 @@
   "loading_order": 100,
   "requires": [],
   "optional": [],
-  "js": "index.js",
+  "js": "index.js?v=4.1.2",
   "author": "Codex",
-  "version": "4.1.1",
-  "css": "style.css",
+  "version": "4.1.2",
+  "css": "style.css?v=4.1.2",
   "hooks": {
     "update": "promptAfterUpdate"
   }

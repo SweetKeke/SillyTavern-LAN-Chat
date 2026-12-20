@@ -1,7 +1,8 @@
-import { dashboard } from './dashboard.mjs';
+import { dashboard } from './dashboard.mjs?v=4.1.2';
 import { disclosure, menuButton } from './native-ui.mjs';
 
 jQuery(() => {
+    if (document.querySelector('.lc-launch')) return;
     const context = () => SillyTavern.getContext();
     async function api(op, args = {}) {
         const res = await fetch('/api/plugins/lan-chat/action', {
@@ -194,11 +195,15 @@ export function promptAfterUpdate() {
     try {
         const { Popup, POPUP_RESULT } = SillyTavern.getContext();
         refreshPrompt = Popup.show
-            .confirm('同步已更新', '请同步更新两端 plugins/lan-chat 并重启酒馆，再刷新页面。', {
-                okButton: '立即刷新',
-                cancelButton: '稍后刷新',
-                defaultResult: POPUP_RESULT.NEGATIVE,
-            })
+            .confirm(
+                '同步已更新',
+                '刷新网页即可加载界面更新。只有服务端文件有变化时，才需要更新对应文件并重启酒馆。',
+                {
+                    okButton: '立即刷新',
+                    cancelButton: '稍后刷新',
+                    defaultResult: POPUP_RESULT.NEGATIVE,
+                },
+            )
             .then((choice) => {
                 if (choice === POPUP_RESULT.AFFIRMATIVE) window.location.reload();
             })

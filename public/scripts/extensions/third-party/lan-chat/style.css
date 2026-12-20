@@ -706,3 +706,175 @@ dialog.lc4 {
         flex-basis: auto;
     }
 }
+
+/* Keep secondary dialogs independent of the main toolbar and mobile drawer styles. */
+dialog.lc4.lc-sub {
+    padding: 20px 22px;
+    font:
+        15px/1.65 system-ui,
+        sans-serif;
+    text-align: left;
+}
+dialog.lc4.lc-sub > header {
+    padding: 0 0 15px;
+    gap: 8px;
+    align-items: center;
+}
+dialog.lc4.lc-sub > header strong {
+    font: 600 17px/1.4 system-ui;
+    border: 0;
+    letter-spacing: 0.02em;
+    padding: 0;
+}
+dialog.lc4.lc-sub > header button {
+    width: 34px;
+    height: 34px;
+    min-height: 34px;
+    padding: 0;
+    border: 0;
+    border-radius: 50%;
+    background: #f2edef;
+    font: 20px/1 system-ui;
+}
+dialog.lc4.lc-sub.lc-guide[open] {
+    display: flex;
+    flex-direction: column;
+    width: min(91vw, 450px);
+    max-height: min(86dvh, 720px);
+    overflow: hidden;
+    padding: 20px 22px 16px;
+    color: #4c4149;
+}
+.lc-guide .guide-content {
+    min-height: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 16px;
+}
+.lc-guide .guide-tabs {
+    display: flex;
+    flex: none;
+    gap: 5px;
+    padding: 4px;
+    background: #f0eaee;
+    border-radius: 12px;
+}
+.lc-guide .guide-tabs button {
+    flex: 1;
+    min-height: 34px;
+    padding: 6px;
+    border: none;
+    color: #796d75;
+    font: 500 14px/1.4 system-ui;
+}
+.lc-guide .guide-tabs button[aria-pressed='true'] {
+    background: white;
+    color: #784f63;
+    box-shadow: 0 1px 4px #72506014;
+}
+.lc-guide .guide-body {
+    overflow: auto;
+    overscroll-behavior: contain;
+    min-height: 0;
+    padding: 0 3px 2px;
+    scrollbar-width: thin;
+}
+.lc-guide .guide-body h2 {
+    font: 600 19px/1.5 system-ui;
+    margin: 0 0 16px;
+    letter-spacing: 0.01em;
+}
+.lc-guide .guide-body ol {
+    list-style: none;
+    display: grid;
+    gap: 18px;
+    counter-reset: instruction;
+    margin: 0 0 20px;
+    padding: 0;
+}
+.lc-guide .guide-body li {
+    counter-increment: instruction;
+    position: relative;
+    list-style: none;
+    margin: 0;
+    padding: 0 0 0 37px;
+}
+.lc-guide .guide-body li::before {
+    content: counter(instruction);
+    position: absolute;
+    left: 0;
+    top: 0;
+    border-radius: 50%;
+    width: 25px;
+    height: 25px;
+    display: grid;
+    place-items: center;
+    background: #efe4e9;
+    color: #825c70;
+    font: 600 13px/1 system-ui;
+}
+.lc-guide .guide-body b {
+    font: 600 15px/1.6 system-ui;
+}
+.lc-guide .guide-body p {
+    font: 14px/1.75 system-ui;
+    margin: 4px 0 0;
+    color: #6f626b;
+}
+.lc-guide .guide-body details {
+    margin: 8px 0 0;
+    padding: 11px 14px;
+    font: 14px/1.6 system-ui;
+    background: #f5f1f3;
+}
+.lc-guide .guide-content footer {
+    flex-wrap: nowrap;
+    display: flex;
+    gap: 12px;
+    margin: 0;
+    padding: 15px 0 0;
+    border-top: 1px solid #eae1e6;
+}
+.lc-guide .guide-content footer button {
+    flex: 1;
+    min-height: 42px;
+    padding: 8px;
+    font: 500 14px/1.5 system-ui;
+}
+.lc4 .lc-counts {
+    display: flex;
+    gap: 6px;
+    padding: 7px 20px;
+    overflow: auto;
+    flex: none;
+    scrollbar-width: thin;
+}
+.lc4 .lc-counts:empty {
+    display: none;
+}
+.lc4 .lc-counts button {
+    white-space: nowrap;
+    min-height: 30px;
+    font: 13px/1.4 system-ui;
+    padding: 5px 10px;
+    color: #71616c;
+    flex: none;
+}
+.lc4 .lc-counts button[aria-pressed='true'] {
+    background: #eee3e9;
+    color: #70495e;
+}
+@media (max-width: 760px) {
+    dialog.lc4.lc-sub.lc-guide[open] {
+        padding: 16px 18px 14px;
+    }
+    .lc4 .lc-counts {
+        padding: 6px 10px;
+        gap: 4px;
+        flex-wrap: wrap;
+    }
+    .lc4 .lc-counts button {
+        font-size: 12px;
+        padding: 4px 6px;
+    }
+}
