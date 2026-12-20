@@ -1,5 +1,5 @@
 import { pages } from './guide.mjs';
-import { mountSync } from './sync.mjs';
+import { renderImports } from './sync.mjs';
 const el = (tag, text = '', cls = '') =>
     Object.assign(document.createElement(tag), { textContent: text, className: cls });
 const btn = (text, fn, cls = '') => Object.assign(el('button', text, cls), { type: 'button', onclick: fn });
@@ -11,7 +11,7 @@ export function dashboard({ api, context, peer, refresh }) {
     document.querySelector('#extensions_settings').append(launch);
     const modal = el('dialog', '', 'lc4');
     document.body.append(modal);
-    modal.innerHTML = `<header><strong>⇄ 同步</strong><button class="connection"></button><button class="guide" aria-label="首次使用指南" title="首次使用指南">?</button><span></span><button class="check">↻ 检查更新</button><button class="preferences" aria-label="同步偏好">⚙</button><button class="exit" aria-label="关闭">×</button></header><nav></nav><small role="status"></small><main><aside><input type="search" placeholder="搜索角色或文件" aria-label="搜索"><div></div></aside><article></article></main><section hidden></section><footer></footer>`;
+    modal.innerHTML = `<header><strong><i class="fa-solid fa-arrows-rotate"></i> 同步</strong><button class="connection"></button><button class="guide" aria-label="首次使用指南" title="首次使用指南">?</button><span></span><button class="check" aria-label="检查更新" title="检查更新"><i class="fa-solid fa-rotate"></i> 检查更新</button><button class="preferences" aria-label="同步偏好"><i class="fa-solid fa-gear"></i></button><button class="exit" aria-label="关闭">×</button></header><nav></nav><small role="status"></small><main><aside><input type="search" placeholder="搜索角色或文件" aria-label="搜索"><div></div></aside><article></article></main><section hidden></section><footer></footer>`;
     const $ = (q) => modal.querySelector(q),
         notice = (t) => ($('small').textContent = t);
     const deviceBody = el('div'),
@@ -19,7 +19,7 @@ export function dashboard({ api, context, peer, refresh }) {
         devices = el('div');
     devices.append(deviceStatus, deviceBody);
     const other = /Android|iPhone|iPad/i.test(navigator.userAgent) ? '电脑' : '手机';
-    let legacyKey = '',
+    let categories = [],
         version = 0,
         key = '',
         rows = [],
@@ -29,7 +29,6 @@ export function dashboard({ api, context, peer, refresh }) {
         pending = false,
         seq = 0,
         legacy = false,
-        legacyMounted = false,
         token = 0;
     const picked = new Set();
     const pref = () => 'lan4.mode.' + key;
@@ -48,8 +47,7 @@ export function dashboard({ api, context, peer, refresh }) {
                 !!(context().streamingProcessor && !context().streamingProcessor.isFinished) ||
                 !!document.querySelector('#stop_but:not([style*="display: none"])')?.offsetWidth,
         });
-    const label = (status) =>
-        ($('.connection').textContent = key ? other + ' · ' + status + ' ﹀' : '配对设备 ﹀');
+    const label = (status) => ($('.connection').textContent = key ? other + ' · ' + status + ' ⌄' : '配对设备 ﹀');
     const error = (e) => notice(e.message || String(e));
     function panel(title, body) {
         const d = el('dialog', '', 'lc4 lc-sub'),
@@ -151,6 +149,7 @@ export function dashboard({ api, context, peer, refresh }) {
         if (info) version = info.version || 0;
         const id = peer()?.id || '';
         if (id !== key || !id) {
+            modal.classList.remove('detail');
             key = id;
             rows = [];
             current = '';
@@ -186,6 +185,7 @@ export function dashboard({ api, context, peer, refresh }) {
         $('nav').append(
             btn(title, () => {
                 group = i;
+                $('aside').scrollTop = 0;
                 current = '';
                 picked.clear();
                 $('aside input').value = '';
@@ -335,12 +335,32 @@ export function dashboard({ api, context, peer, refresh }) {
             label('未连接');
             rows = [];
             picked.clear();
-            if (modal.open && group !== 4) render();
+
             if (/旧版|未知操作/.test(e.message)) {
-                legacy = true;
-                notice('版本不一致，已切换到手动导入。请更新两端服务端插件并重启酒馆。');
+                try {
+                    const response = await api('compare', { peer: target });
+                    if (run !== seq) return;
+                    categories = response.categories || [];
+                    legacy = true;
+                    picked.clear();
+                    label('在线');
+                    notice(
+                        (version === 4 ? '对方' : '本机') +
+                            '仍在运行旧版服务 · 当前仅支持手动导入，请更新插件并重启对应酒馆。',
+                    );
+                    if (modal.open) render();
+                } catch (err) {
+                    if (run === seq) {
+                        legacy = false;
+                        notice(err.message + ' · 请确认两端酒馆已启动');
+                        if (modal.open) render();
+                    }
+                }
+            } else {
+                legacy = false;
+                notice(e.message + ' · 请检查同一局域网、手机后台及 VPN 直连设置');
                 if (modal.open) render();
-            } else notice(e.message + ' · 请检查同一局域网、手机后台及 VPN 直连设置');
+            }
         } finally {
             pending = false;
             if (run !== seq && key) check(false);
@@ -348,31 +368,72 @@ export function dashboard({ api, context, peer, refresh }) {
     }
     function render() {
         const n = ++token;
-        $('main').hidden = legacy || group === 4;
+        $('main').hidden = group === 4;
         $('section').hidden = !$('main').hidden;
         $('footer').replaceChildren();
         [...$('nav').children].forEach((x, i) => x.classList.toggle('chosen', i === group));
-        if (legacy) {
-            if (legacyKey !== key) {
-                legacyMounted = false;
-                legacyKey = key;
-            }
-            if (!legacyMounted) {
-                $('section').replaceChildren();
-                mountSync({ content: $('section') }, api, { getPeer: peer });
-                legacyMounted = true;
-            }
+        if (group === 4 && version !== 4) {
+            $('section').textContent = '本机酒馆服务升级到 4.1 后可查看同步历史。';
             return;
         }
         if (group === 4) {
-            legacyMounted = false;
             history(n);
+            return;
+        }
+        if (legacy) {
+            renderImports({
+                categories,
+                group,
+                kind,
+                modal,
+                el,
+                btn,
+                avatar,
+                selected: current,
+                picked,
+                choose(name) {
+                    current = name;
+                    modal.classList.add('detail');
+                    render();
+                },
+                submit: async (paths) => {
+                    if (
+                        !paths.length ||
+                        streaming ||
+                        pending ||
+                        !confirm('导入所选 ' + paths.length + ' 项？同名文件会被覆盖，请先确认进度。')
+                    )
+                        return;
+                    const id = key;
+                    streaming = true;
+                    notice('正在导入…');
+                    try {
+                        const result = await api('pull', { peer: id, paths });
+                        streaming = false;
+                        if (key !== id) return;
+                        await check(false);
+                        notice(
+                            '已导入 ' +
+                                result.done.length +
+                                ' 项' +
+                                (result.failed.length
+                                    ? ' · ' + result.failed.length + ' 项失败：' + result.failed[0].error
+                                    : ''),
+                        );
+                    } catch (e) {
+                        error(e);
+                    } finally {
+                        streaming = false;
+                    }
+                },
+            });
             return;
         }
         const list = $('aside div'),
             article = $('article');
         list.replaceChildren();
         article.replaceChildren();
+        article.scrollTop = 0;
         const filtered = rows.filter(
             (r) => kind(r.id) === group && r.path.toLowerCase().includes($('aside input').value.toLowerCase()),
         );
@@ -432,8 +493,11 @@ export function dashboard({ api, context, peer, refresh }) {
         const img = el('img');
         img.loading = 'lazy';
         img.alt = '';
-        img.onerror = () => img.remove();
+        img.onerror = () => img.replaceWith(el('span', r.path.split('/')[1].slice(0, 1), 'monogram'));
         img.src = '/thumbnail?type=avatar&file=' + encodeURIComponent(r.path.split('/')[1] + '.png');
+        if (parent.classList.contains('hero')) {
+            img.onload = () => parent.style.setProperty('--portrait', 'url(' + JSON.stringify(img.src) + ')');
+        }
         parent.append(img);
     }
     function batch() {
@@ -470,7 +534,10 @@ export function dashboard({ api, context, peer, refresh }) {
         const hero = el('div', '', 'hero');
         if (chat) avatar(hero, r);
         const title = el('div');
-        title.append(el('h2', chat ? r.path.split('/')[1] : r.path.split('/').pop()), el('small', r.path));
+        title.append(
+            el('h2', chat ? r.path.split('/')[1] : r.path.split('/').pop()),
+            el('small', chat ? r.path.split('/').pop().slice(0, -6) : r.path.split('/')[0]),
+        );
         hero.append(title);
         a.append(hero);
         if (r.blocked) {
@@ -496,6 +563,8 @@ export function dashboard({ api, context, peer, refresh }) {
                       : state === 'behind'
                         ? '本机新增 ' + (r.a.count - r.b.count) + ' 条'
                         : '';
+            if (state === 'ahead' || state === 'behind')
+                stats.firstChild.after(el('span', state === 'ahead' ? '←' : '→', 'direction'));
             const sub = $('.selected small:last-child');
             if (sub) sub.textContent = status(r);
             a.append(el('h3', status(r)));
@@ -505,8 +574,12 @@ export function dashboard({ api, context, peer, refresh }) {
             ]) {
                 if (!lines.length || (name === other && r.same)) continue;
                 a.append(el('small', name + ' · 最近消息'));
-                for (const line of lines)
-                    a.append(el('p', (line.name ? line.name + '　' : '') + line.mes, 'bubble'));
+                for (const line of lines) {
+                    const bubble = el('p', '', 'bubble');
+                    if (line.name) bubble.append(el('b', line.name));
+                    bubble.append(document.createTextNode(line.mes));
+                    a.append(bubble);
+                }
             }
         } else a.append(el('h3', status(r)));
         foot.append(el('small', '覆盖前自动备份'));
