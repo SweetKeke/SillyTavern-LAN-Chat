@@ -17,10 +17,26 @@ w.HTMLDialogElement.prototype.close = function () {
     this.onclose?.();
 };
 globalThis.setInterval = () => {};
-let paired = false;
+let paired = false,
+    modern = false,
+    resume;
+globalThis.confirm = () => true;
+const resource = { id: 'characters', path: 'characters/Hero.png', size: 10485760, hash: 'test' };
+
 const item = { id: 'chats', path: 'chats/Card/test.jsonl', count: 2, mtime: 1, hash: 'a' };
 globalThis.fetch = async (_, req) => {
     const op = JSON.parse(req.body).op;
+    if (op === 'catalog4' && modern)
+        return Response.json({
+            local: { chunkSize: 5242880, items: [] },
+            other: { chunkSize: 5242880, items: [resource] },
+        });
+    if (op === 'step41') {
+        const { offset, size } = JSON.parse(req.body);
+        if (!offset) return Response.json({ offset: 5242880, size });
+        await new Promise((resolve) => (resume = resolve));
+        return Response.json({ offset: size, size, rel: resource.path, message: '已保存' });
+    }
     return Response.json(
         {
             status: { version: 4, devices: paired ? [{ id: 'demo', ip: '127.0.0.1', port: 5555 }] : [] },
@@ -53,6 +69,19 @@ assert.equal(localStorage.getItem('lan4.mode.demo'), 'notify');
 q('nav :last-child').click();
 await tick();
 assert.match(q('section').textContent, /暂无/);
+modern = true;
+q('.check').click();
+await tick();
+q('nav button:nth-child(2)').click();
+q('footer .primary').click();
+await tick();
+assert.equal(q('progress').position, 0.5);
+assert.match(q('small').textContent, /50%/);
+resume();
+await tick();
+assert(q('progress').hidden);
+assert.match(q('small').textContent, /已保存/);
+console.log('PASS progress 50% and completion');
 q('.guide').click();
 assert(q('.lc-sub').open);
 console.log('PASS first open, help, devices, chat, escaping, preferences, history');

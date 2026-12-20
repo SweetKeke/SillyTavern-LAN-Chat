@@ -350,22 +350,14 @@ function catalog() {
         for (const item of cat.items) {
             const rel = item.path;
             try {
-                const stat = fs.statSync(allowedFile(rel));
-                const key = JSON.stringify([stat.size, stat.mtimeMs, stat.ctimeMs, stat.ino]);
-                let row = cache.get(rel);
-                if (row?.key !== key) {
-                    const buf = readBytes(rel);
-                    const count = id === 'chats' ? parseChat(buf).length - 1 : undefined;
-                    row = { key, value: { ...item, id, hash: digest(buf), count } };
-                    cache.set(rel, row);
-                }
-                result.push({ ...row.value, active: occupied(rel) });
+                const value = sourceInfo(rel);
+                result.push({ ...value, id, active: occupied(rel) });
             } catch {
                 result.push({ ...item, id, blocked: true });
             }
         }
     }
-    return { version: 4, items: result };
+    return { version: 4, chunkSize: BLOCK, items: result };
 }
 function snapshot(rel, expected) {
     const buf = readBytes(rel);
@@ -466,6 +458,359 @@ async function transfer(peer, b) {
     return writeChecked(rel, other, b.mine, '导入');
 }
 
+// 4.1: one authenticated request per block. Only offsets and progress reach the browser.
+const BLOCK = 5 * 1024 * 1024,
+    MAX_FILE = 512 * 1024 * 1024;
+function* blocks(file) {
+    const fd = fs.openSync(file, 'r');
+    try {
+        const buf = Buffer.allocUnsafe(256 * 1024);
+        let n,
+            total = 0;
+        while ((n = fs.readSync(fd, buf, 0, buf.length, null))) {
+            total += n;
+            requireValue(total <= MAX_FILE, '文件超过 512 MiB');
+            yield buf.subarray(0, n);
+        }
+    } finally {
+        fs.closeSync(fd);
+    }
+}
+function fileHash(file) {
+    const hash = createHash('sha256');
+    for (const bytes of blocks(file)) hash.update(bytes);
+    return hash.digest('hex');
+}
+function verifyTarget(rel, expected) {
+    const f = allowedFile(rel);
+    requireValue((fs.existsSync(f) ? fileHash(f) : null) === expected, '存档已变化，请重新检查');
+    return f;
+}
+// Compare canonical JSONL records including metadata without materializing the chat.
+function chatSummary(file, prefix = Infinity) {
+    const hash = createHash('sha256'),
+        tail = [];
+    let pending = '',
+        count = -1;
+    const decoder = new TextDecoder('utf-8', { fatal: true });
+    function line(s) {
+        requireValue(s.length <= limit, '单条消息过大');
+        const obj = JSON.parse(s);
+        requireValue(
+            obj && typeof obj === 'object' && !Array.isArray(obj) && (count < 0 || typeof obj.mes === 'string'),
+            '聊天格式无效',
+        );
+        count++;
+        if (count <= prefix) hash.update(JSON.stringify(obj) + '\n');
+        if (count > 0) {
+            tail.push({ name: String(obj.name || '').slice(0, 40), mes: obj.mes.slice(0, 220) });
+            if (tail.length > 3) tail.shift();
+        }
+    }
+    for (const bytes of blocks(file)) {
+        const rows = (pending + decoder.decode(bytes, { stream: true })).split('\n');
+        pending = rows.pop();
+        requireValue(pending.length <= limit, '单条消息过大');
+        for (const s of rows) line(s);
+    }
+    pending += decoder.decode();
+    if (pending.trim()) line(pending);
+    requireValue(count >= 0, '空聊天');
+    return { count, tail, prefix: hash.digest('hex') };
+}
+function brief(rel, hash, prefix) {
+    requireValue(rel.startsWith('chats/') && hash, '请选择聊天');
+    return chatSummary(verifyTarget(rel, hash), prefix);
+}
+async function compareLarge(peer, b) {
+    const { rel, mine, theirs } = b;
+    let left = mine ? brief(rel, mine) : null;
+    const right = theirs ? await call(peer, { op: 'brief41', rel, hash: theirs, prefix: left?.count }) : null;
+    if (left && right && left.count > right.count) left = brief(rel, mine, right.count);
+    const state = !left
+        ? 'receive'
+        : !right
+          ? 'send'
+          : left.prefix !== right.prefix || left.count === right.count
+            ? 'fork'
+            : left.count < right.count
+              ? 'ahead'
+              : 'behind';
+    return { state, left: left?.tail || [], right: right?.tail || [] };
+}
+function sourceInfo(rel, hash) {
+    const f = allowedFile(rel),
+        stat = fs.statSync(f);
+    requireValue(stat.isFile() && stat.size > 0 && stat.size <= MAX_FILE, '文件为空或超过 512 MiB');
+    const key = JSON.stringify([stat.size, stat.mtimeMs, stat.ctimeMs, stat.ino]);
+    const row = cache.get(rel);
+    if (row?.key !== key) {
+        const value = { path: rel, size: stat.size, mtime: Math.round(stat.mtimeMs), hash: fileHash(f) };
+        if (rel.startsWith('chats/')) value.count = chatSummary(f).count;
+        cache.set(rel, { key, value });
+    }
+    const item = cache.get(rel).value;
+    if (hash !== undefined) requireValue(hash && hash === item.hash, '源文件已变化，请重新检查');
+    return item;
+}
+function readPart(b) {
+    const { rel, hash, offset } = b;
+    if (b.automatic) requireValue(!occupied(rel), '对方正在聊天');
+    const { size } = sourceInfo(rel, hash);
+    requireValue(
+        hash && Number.isSafeInteger(offset) && offset >= 0 && offset < size && offset % BLOCK === 0,
+        '分块位置无效',
+    );
+    const data = Buffer.alloc(Math.min(size - offset, BLOCK)),
+        fd = fs.openSync(allowedFile(rel), 'r');
+    try {
+        let n = 0;
+        while (n < data.length) {
+            const got = fs.readSync(fd, data, n, data.length - n, offset + n);
+            requireValue(got > 0, '源文件已变化');
+            n += got;
+        }
+    } finally {
+        fs.closeSync(fd);
+    }
+    return { offset, size, sum: digest(data), data: data.toString('base64') };
+}
+let lastSweep = 0;
+function expireParts(dir) {
+    const now = Date.now();
+    if (now - lastSweep < 3600000) return;
+    lastSweep = now;
+    for (const name of fs.readdirSync(dir)) {
+        if (!/^[0-9a-f]{64}\.part$/.test(name)) continue;
+        const file = path.join(dir, name);
+        try {
+            const stat = fs.lstatSync(file);
+            if (stat.isFile() && now - stat.mtimeMs > 7 * 86400000) fs.unlinkSync(file);
+        } catch {
+            /* A locked temporary file can wait for the next sweep. */
+        }
+    }
+}
+function stage(peer, b) {
+    const { hash, rel, size, expected } = b;
+    requireValue(
+        expected === null || (typeof expected === 'string' && /^[0-9a-f]{64}$/.test(expected)),
+        '目标版本无效',
+    );
+    allowedFile(rel);
+    requireValue(
+        typeof hash === 'string' &&
+            /^[a-f0-9]{64}$/.test(hash) &&
+            Number.isSafeInteger(size) &&
+            size > 0 &&
+            size <= MAX_FILE,
+        '传输参数无效',
+    );
+    const id = digest(JSON.stringify([peer.id, rel, hash, expected, b.mode]));
+    const dir = path.join(dirs.root, '.lan-chat-parts');
+    fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+    requireValue(fs.lstatSync(dir).isDirectory(), '临时目录无效');
+    expireParts(dir);
+    const file = path.join(dir, id + '.part');
+    let offset = 0;
+    if (fs.existsSync(file)) {
+        const stat = fs.lstatSync(file);
+        requireValue(stat.isFile() && stat.nlink === 1 && stat.size <= size, '临时文件异常');
+        offset = stat.size === size ? size : stat.size - (stat.size % BLOCK);
+        if (offset !== stat.size) fs.truncateSync(file, offset);
+    }
+    return { file, offset };
+}
+function finishFile(file, rel, expected, hash, action, automatic = false) {
+    const dest = allowedFile(rel);
+    if (fileHash(file) !== hash) {
+        fs.unlinkSync(file);
+        throw Error('完整性校验失败，请重新传输');
+    }
+    if (rel.startsWith('chats/')) {
+        requireValue(rel.split('/').length === 3 && cards().includes(rel.split('/')[1]), '请先导入对应角色卡');
+        requireValue(!occupied(rel), '聊天正在使用，请切换后重试');
+        const next = chatSummary(file);
+        if (automatic) {
+            const old = chatSummary(dest);
+            requireValue(
+                next.count > old.count && old.prefix === chatSummary(file, old.count).prefix,
+                '聊天已分叉，请手动处理',
+            );
+        }
+    }
+    if (/\.json$/i.test(rel)) validateJson(file);
+    verifyTarget(rel, expected);
+    const id = randomUUID();
+    fs.mkdirSync(path.dirname(dest), { recursive: true });
+    if (expected) {
+        fs.mkdirSync(dirs.backups, { recursive: true });
+        const backup = path.join(dirs.backups, 'sync-' + id + '.bak');
+        fs.copyFileSync(dest, backup, fs.constants.COPYFILE_EXCL);
+        requireValue(fileHash(backup) === expected, '备份校验失败');
+        verifyTarget(rel, expected);
+    }
+    fs.renameSync(file, dest);
+    cache.delete(rel);
+    try {
+        record({ id, rel, action, time: Date.now(), before: expected, after: hash });
+    } catch {
+        return { message: '文件已保存，但历史记录写入失败', rel };
+    }
+    return { message: '已保存', rel };
+}
+function receivePart(peer, b, part) {
+    const { file, offset } = stage(peer, b);
+    const { size, rel, expected, mode, hash } = b;
+    if (offset !== size) {
+        requireValue(part?.size === size && part.offset === offset, '分块进度已变化，请重试');
+        const bytes = Buffer.from(part.data, 'base64');
+        requireValue(
+            bytes.length === Math.min(BLOCK, size - offset) && digest(bytes) === part.sum,
+            '分块校验失败',
+        );
+        fs.writeFileSync(file, bytes, { flag: offset ? 'a' : 'wx', mode: 0o600 });
+        if (offset + bytes.length < size) return { offset: offset + bytes.length, size };
+    }
+    const target = mode === 'copy' ? rel.slice(0, -6) + '-分支-' + randomUUID().slice(0, 8) + '.jsonl' : rel;
+    const result = finishFile(
+        file,
+        target,
+        mode === 'copy' ? null : expected,
+        hash,
+        { copy: '保留分支', auto: '自动导入', push: '来自配对设备', pull: '导入' }[mode],
+        mode === 'auto',
+    );
+    return { ...result, offset: size, size };
+}
+function remotePart(peer, b) {
+    requireValue(b.mode === 'push', '无效发送请求');
+    if (b.op === 'offset41') {
+        verifyTarget(b.rel, b.expected);
+        return { offset: stage(peer, b).offset };
+    }
+    return receivePart(peer, b, b.part);
+}
+async function step(peer, b) {
+    const { rel, mode, mine, theirs } = b,
+        push = mode === 'push';
+    requireValue(['push', 'pull', 'copy', 'auto'].includes(mode), '无效传输方式');
+    if (mode === 'auto')
+        requireValue(
+            rel.startsWith('chats/') && mine && mine === b.baseline && !occupied(rel),
+            '不符合自动续聊条件',
+        );
+    else requireValue(b.confirm === true, '请确认传输');
+    if (mode === 'copy') requireValue(rel.startsWith('chats/'), '只能另存聊天');
+    const hash = push ? mine : theirs,
+        expected = push ? theirs : mine;
+    const size = push ? sourceInfo(rel, hash).size : b.size;
+    const spec = { rel, hash, expected, size, mode };
+    requireValue(hash && Number.isSafeInteger(size) && size > 0 && size <= MAX_FILE, '文件为空或超过 512 MiB');
+    if (push) {
+        const offset = b.offset ?? (await call(peer, { op: 'offset41', ...spec })).offset;
+        const part = offset === size ? null : readPart({ ...spec, offset });
+        return call(currentPeer(peer), { op: 'write41', ...spec, part });
+    }
+    if (b.offset == null) verifyTarget(rel, mine);
+    const { offset } = stage(peer, spec);
+    const part =
+        offset === size ? null : await call(peer, { op: 'read41', rel, hash, offset, automatic: mode === 'auto' });
+    return receivePart(currentPeer(peer), spec, part);
+}
+function restoreBackup(item) {
+    const src = path.join(dirs.backups, 'sync-' + item.id + '.bak');
+    const tmp = path.join(dirs.root, '.restore-' + randomUUID());
+    fs.copyFileSync(src, tmp, fs.constants.COPYFILE_EXCL);
+    try {
+        return finishFile(tmp, item.rel, item.after, item.before, '恢复');
+    } finally {
+        if (fs.existsSync(tmp)) fs.unlinkSync(tmp);
+    }
+}
+
+// Large worlds and presets must not require one enormous UTF-16 string.
+function validateJson(file) {
+    if (fs.statSync(file).size <= limit) {
+        JSON.parse(fs.readFileSync(file, 'utf8'));
+        return;
+    }
+    const decoder = new TextDecoder('utf-8', { fatal: true });
+    const stack = [];
+    let next = 'value',
+        quoted = false,
+        escape = false,
+        unicode = 0,
+        word = '';
+    const check = (ok) => requireValue(ok, 'JSON 格式无效');
+    function done() {
+        next = stack.length ? 'comma' : 'end';
+    }
+    function scalar() {
+        if (!word) return;
+        check(next === 'value' || next === 'array');
+        check(/^(?:true|false|null|-?(?:0|[1-9]\d*)(?:\.\d+)?(?:[eE][+-]?\d+)?)$/.test(word));
+        word = '';
+        done();
+    }
+    for (const bytes of blocks(file)) {
+        const chunk = decoder.decode(bytes, { stream: true });
+        for (let i = 0; i < chunk.length; i++) {
+            const c = chunk[i];
+            if (quoted) {
+                if (unicode) {
+                    check(/[a-fA-F0-9]/.test(c));
+                    unicode--;
+                } else if (escape) {
+                    check('"\\/bfnrtu'.includes(c));
+                    if (c === 'u') unicode = 4;
+                    escape = false;
+                } else if (c === '\\') escape = true;
+                else if (c === '"') {
+                    quoted = false;
+                    if (next === 'key' || next === 'object') next = 'colon';
+                    else done();
+                } else check(c >= '\x20');
+                continue;
+            }
+            if (!' \t\r\n{}[]":,'.includes(c)) {
+                word += c;
+                check(word.length < 1024);
+                continue;
+            }
+            scalar();
+            if (' \t\r\n'.includes(c)) continue;
+            const top = stack.at(-1);
+            if (c === '"') {
+                check(['key', 'object', 'array', 'value'].includes(next));
+                quoted = true;
+            } else if (c === ':') {
+                check(next === 'colon');
+                next = 'value';
+            } else if (c === ',') {
+                check(next === 'comma');
+                next = top === '{' ? 'key' : 'value';
+            } else if (c === '[' || c === '{') {
+                check(next === 'value' || next === 'array');
+                stack.push(c);
+                check(stack.length < 65536);
+                next = c === '[' ? 'array' : 'object';
+            } else {
+                check(
+                    c === ']'
+                        ? top === '[' && (next === 'array' || next === 'comma')
+                        : top === '{' && (next === 'object' || next === 'comma'),
+                );
+                stack.pop();
+                done();
+            }
+        }
+    }
+    decoder.decode();
+    scalar();
+    check(!quoted && next === 'end' && !stack.length);
+}
+
 function activeInvite() {
     return invitation && Date.now() < invitation.until;
 }
@@ -509,6 +854,9 @@ async function remote(req, res) {
                 }
             }
             if (b.op === 'catalog4') result = catalog();
+            else if (b.op === 'read41') result = readPart(b);
+            else if (b.op === 'brief41') result = brief(b.rel, b.hash, b.prefix);
+            else if (b.op === 'offset41' || b.op === 'write41') result = remotePart(peer, b);
             else if (b.op === 'file4') {
                 if (b.automatic) requireValue(!occupied(b.rel), '对方正在聊天');
                 result = packet(b.rel, b.hash);
@@ -862,6 +1210,12 @@ export function init(router) {
                     result = { local: catalog(), other };
                     break;
                 }
+                case 'step41':
+                    result = await step(currentPeer(peer), b);
+                    break;
+                case 'preview41':
+                    result = await compareLarge(currentPeer(peer), b);
+                    break;
                 case 'transfer4':
                     result = await transfer(currentPeer(peer), b);
                     break;
@@ -871,9 +1225,7 @@ export function init(router) {
                 case 'restore4': {
                     const item = history().find((x) => x.id === b.id);
                     requireValue(item?.before && b.confirm === true, '没有可恢复的备份');
-                    const bytes = fs.readFileSync(path.join(dirs.backups, 'sync-' + item.id + '.bak'));
-                    requireValue(digest(bytes) === item.before, '备份校验失败');
-                    result = writeChecked(item.rel, bytes, item.after, '恢复');
+                    result = restoreBackup(item);
                     break;
                 }
                 case 'remote':

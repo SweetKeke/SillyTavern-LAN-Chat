@@ -196,8 +196,59 @@ export function dashboard({ api, context, peer, refresh }) {
     );
     const args = (r) => ({ peer: key, rel: r.path, mine: r.a?.hash ?? null, theirs: r.b?.hash ?? null });
     const base = (r) => 'lan4.base.' + key + ':' + r.path;
+    let streaming = false,
+        compatible = false;
+    const progress = el('progress');
+    progress.hidden = true;
+    progress.setAttribute('aria-label', '文件传输进度');
+    $('small').after(progress);
+    async function move(r, req) {
+        if (streaming) throw Error('已有文件传输中');
+        const size = (req.mode === 'push' ? r.a : r.b).size;
+        if (!compatible) {
+            if (Math.max(r.a?.size || 0, r.b?.size || 0) > 8 * 1024 * 1024)
+                throw Error('大文件需要双方更新至 4.1 并重启酒馆');
+            return api('transfer4', req);
+        }
+        streaming = true;
+        progress.hidden = false;
+        progress.max = size;
+        progress.value = 0;
+        const mb = (n) => (n / 1048576).toFixed(2);
+        const show = (n) =>
+            notice(
+                r.path.split('/').pop() +
+                    ' · ' +
+                    mb(n) +
+                    ' / ' +
+                    mb(size) +
+                    ' MiB · ' +
+                    Math.floor((n / size) * 100) +
+                    '%',
+            );
+        show(0);
+        try {
+            let offset;
+            for (;;) {
+                if (req.peer !== key || (req.mode === 'auto' && mode !== 'auto')) throw Error('传输已暂停');
+                const res = await api('step41', { ...req, size, offset });
+                if (res.size !== size || !(res.offset > (offset ?? 0)) || res.offset > size)
+                    throw Error('进度异常，请重新检查');
+                progress.value = res.offset;
+                show(res.offset);
+                if (res.rel) return res;
+                offset = res.offset;
+            }
+        } catch (e) {
+            throw Error(e.message + ' · 核对后再次点击同一操作可继续传输');
+        } finally {
+            progress.hidden = true;
+            streaming = false;
+        }
+    }
+
     async function check(background) {
-        if (pending) return;
+        if (pending || streaming) return;
         if (!key) {
             notice('请先打开设备菜单进行配对');
             return;
@@ -213,6 +264,7 @@ export function dashboard({ api, context, peer, refresh }) {
             if (target !== key) return;
             const { local, other: remote } = await api('catalog4', { peer: key });
             if (run !== seq) return;
+            compatible = local.chunkSize === 5242880 && remote.chunkSize === 5242880;
             const map = new Map();
             for (const [items, side] of [
                 [local.items, 'a'],
@@ -229,7 +281,10 @@ export function dashboard({ api, context, peer, refresh }) {
             let received = 0;
             for (const r of rows) {
                 if (run !== seq) return;
-                r.blocked = r.a?.blocked || r.b?.blocked;
+                r.blocked =
+                    r.a?.blocked ||
+                    r.b?.blocked ||
+                    (!compatible && Math.max(r.a?.size || 0, r.b?.size || 0) > 8388608);
                 r.same = !r.blocked && r.a && r.a.hash === r.b?.hash;
                 if (r.id !== 'chats' || r.blocked) continue;
                 if (r.same) {
@@ -252,7 +307,7 @@ export function dashboard({ api, context, peer, refresh }) {
                     try {
                         await watch();
                         if (run !== seq || mode !== 'auto') return;
-                        const result = await api('transfer4', { ...args(r), mode: 'auto', baseline: r.a.hash });
+                        const result = await move(r, { ...args(r), mode: 'auto', baseline: r.a.hash });
                         if (run !== seq) return;
                         if (result.rel) {
                             received++;
@@ -395,7 +450,7 @@ export function dashboard({ api, context, peer, refresh }) {
                         for (const r of items) {
                             if (id !== key) break;
                             try {
-                                await api('transfer4', { ...args(r), mode: 'pull', confirm: true });
+                                await move(r, { ...args(r), mode: 'pull', confirm: true });
                             } catch (e) {
                                 errors.push(r.path + ' ' + e.message);
                             }
@@ -419,7 +474,7 @@ export function dashboard({ api, context, peer, refresh }) {
         hero.append(title);
         a.append(hero);
         if (r.blocked) {
-            a.append('文件超过 8 MiB、格式异常或无法读取，已跳过。');
+            a.append('文件超出版本限制、格式异常或无法读取。大文件需两端升级至 4.1，单文件上限 512 MiB。');
             return;
         }
         const size = (x) => (!x ? '暂无' : chat ? x.count + ' 条' : Math.ceil(x.size / 1024) + ' KB');
@@ -430,7 +485,7 @@ export function dashboard({ api, context, peer, refresh }) {
         if (chat) {
             const data = r.same
                 ? { state: 'same', left: [], right: [] }
-                : await api('transfer4', { ...args(r), mode: 'preview' });
+                : await api(compatible ? 'preview41' : 'transfer4', { ...args(r), mode: 'preview' });
             if (n !== token) return;
             state = data.state;
             r.diff =
@@ -489,7 +544,7 @@ export function dashboard({ api, context, peer, refresh }) {
         const request = args(r);
         await watch();
         if (key !== request.peer) throw Error('设备已切换，请重新选择');
-        const result = await api('transfer4', { ...request, mode: m, confirm: true });
+        const result = await move(r, { ...request, mode: m, confirm: true });
         await check(false);
         notice(result.message + ' · ' + result.rel);
         if (r.id === 'chats' && m !== 'push') await openChat(result.rel);

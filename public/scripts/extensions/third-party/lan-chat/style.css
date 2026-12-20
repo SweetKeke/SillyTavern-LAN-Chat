@@ -890,3 +890,12 @@ dialog.lc4.lc-sub {
         height: 68px;
     }
 }
+
+.lc4 > progress:not([hidden]) {
+    display: block;
+    align-self: center;
+    width: 94%;
+    height: 7px;
+    accent-color: #997486;
+    flex-shrink: 0;
+}

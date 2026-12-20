@@ -5,7 +5,7 @@
   "optional": [],
   "js": "index.js",
   "author": "Codex",
-  "version": "4.0.0",
+  "version": "4.1.0",
   "css": "style.css",
   "hooks": {
     "update": "promptAfterUpdate"
