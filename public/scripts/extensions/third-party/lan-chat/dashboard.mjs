@@ -1,7 +1,7 @@
-import { comparePanel } from './compare.mjs?v=4.4.0';
-import { installPreset, companion, portraits } from './assets.mjs?v=4.4.0';
-import { pages, commands, mount } from './guide.mjs?v=4.4.0';
-import { renderImports } from './sync.mjs?v=4.4.0';
+import { comparePanel } from './compare.mjs?v=4.4.1';
+import { installPreset, companion, portraits } from './assets.mjs?v=4.4.1';
+import { pages, commands, mount } from './guide.mjs?v=4.4.1';
+import { renderImports } from './sync.mjs?v=4.4.1';
 const el = (tag, text = '', cls = '') =>
     Object.assign(document.createElement(tag), { textContent: text, className: cls });
 const btn = (text, fn, cls = '') => Object.assign(el('button', text, cls), { type: 'button', onclick: fn });

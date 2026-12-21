@@ -40,7 +40,10 @@ export const pages = [
                 '开启服务端插件',
                 '下方命令会备份配置和旧服务文件，开启 enableServerPlugins，并复制同步服务。只在信任已安装的服务端插件时开启。',
             ],
-            ['重启并检查', '重启本机酒馆，刷新网页。另一台也要完成这一步。只更新界面时刷新网页即可。'],
+            [
+                '重启并检查',
+                '首次部署或从 4.4.0 及更早版本升级时，两台都要安装一次并重启。此后更新扩展时会自动安装签名有效的新版服务，按提示重启即可。仅更新界面时刷新网页。',
+            ],
         ],
         faq: [
             '手动设置',
@@ -118,8 +121,8 @@ export function mount(launch, help) {
     }
     const { content } = drawer(document.querySelector('#extensions_settings'), '同步');
     content.append(
-        el('b', '4.4.0 · 本次更新'),
-        el('p', '主入口移到输入框旁的魔法棒。新增用户设定、关联世界书和预设对比，选中资源直接查看差异。'),
+        el('b', '4.4.1 · 本次更新'),
+        el('p', '首次升级到此版，请安装新版同步服务并重启。以后更新扩展时会自动校验并安装随包的新版服务。'),
     );
     const history = disclosure(content, '历史更新记录').content;
     history.append(

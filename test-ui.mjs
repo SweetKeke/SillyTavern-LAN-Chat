@@ -383,3 +383,37 @@ console.log('PASS local portrait preferred on both devices, comparison and missi
     assert(calls[1].keys.includes('lorebook'));
     console.log('PASS wand, native drawer, same-name personas, manual mapping, separate copy and companion book');
 }
+{
+    const { promptAfterUpdate } = await import('./public/scripts/extensions/third-party/lan-chat/index.js');
+    const messages = [];
+    globalThis.SillyTavern = {
+        getContext: () => ({
+            getRequestHeaders: () => ({}),
+            Popup: {
+                show: {
+                    confirm: async (_, message) => {
+                        messages.push(message);
+                        return 0;
+                    },
+                },
+            },
+            POPUP_RESULT: { NEGATIVE: 0, AFFIRMATIVE: 1 },
+        }),
+    };
+    for (const state of ['current', 'updated', 'restart', 'failed', 'legacy']) {
+        globalThis.fetch = async (_, options) => {
+            assert.deepEqual(JSON.parse(options.body), { op: 'installService441' });
+            return ['failed', 'legacy'].includes(state)
+                ? Response.json({ error: state === 'legacy' ? '未知操作' : '校验失败' }, { status: 400 })
+                : Response.json({ state });
+        };
+        await Promise.all([promptAfterUpdate(), promptAfterUpdate()]);
+    }
+    assert.equal(messages.length, 5);
+    assert.equal(messages[0], '请刷新网页以应用更新。');
+    assert.equal(messages[1], '本次更新涉及服务端插件，服务端文件已更新，请重启酒馆。');
+    assert.equal(messages[2], messages[1]);
+    assert.match(messages[3], /未能确认/);
+    assert.match(messages[4], /还不支持自动更新/);
+    console.log('PASS update prompts for UI-only, restart, failure and first migration');
+}

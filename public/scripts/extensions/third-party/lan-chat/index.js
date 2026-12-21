@@ -1,4 +1,4 @@
-import { dashboard } from './dashboard.mjs?v=4.4.0';
+import { dashboard } from './dashboard.mjs?v=4.4.1';
 import { disclosure, menuButton } from './native-ui.mjs';
 
 jQuery(() => {
@@ -187,32 +187,60 @@ jQuery(() => {
             changed({ error: error.message });
         }
     }
-    refresh();
+    refresh().then(checkOnLoad);
 });
-// 酒馆更新完这个扩展会调用（manifest 里的 hooks.update），问一句要不要刷新。
-let refreshPrompt = null;
-export function promptAfterUpdate() {
-    if (refreshPrompt) return;
-    try {
-        const { Popup, POPUP_RESULT } = SillyTavern.getContext();
-        refreshPrompt = Popup.show
-            .confirm(
-                '同步已更新',
-                '请刷新网页。使用 4.4 用户设定和新版差异对比时，两端需更新 plugins/lan-chat 并重启酒馆。',
-                {
-                    okButton: '立即刷新',
-                    cancelButton: '稍后刷新',
-                    defaultResult: POPUP_RESULT.NEGATIVE,
-                },
-            )
-            .then((choice) => {
-                if (choice === POPUP_RESULT.AFFIRMATIVE) window.location.reload();
-            })
-            .catch((error) => console.error('同步更新提示显示失败', error))
-            .finally(() => {
-                refreshPrompt = null;
-            });
-    } catch (error) {
-        console.error('同步更新提示不可用', error);
+const bootstrap =
+    '当前运行的同步服务还不支持自动更新。请在「扩展设置 → 同步 → 使用教程 → 部署」按步骤安装新版服务并重启酒馆。';
+let checking;
+async function ensureService() {
+    if (checking) return checking;
+    checking = (async () => {
+        const res = await fetch('/api/plugins/lan-chat/action', {
+            method: 'POST',
+            headers: SillyTavern.getContext().getRequestHeaders(),
+            body: JSON.stringify({ op: 'installService441' }),
+        });
+        if (!res.headers.get('content-type')?.includes('json')) throw Error('未连接到本机同步服务');
+        const result = await res.json();
+        if (!res.ok) throw Error(result.error || '本机同步服务检查失败');
+        if (!['current', 'updated', 'restart'].includes(result.state)) throw Error('未收到有效更新结果');
+        return result;
+    })().finally(() => {
+        checking = null;
+    });
+    return checking;
+}
+function updateMessage(result) {
+    if (result.state === 'current') return '请刷新网页以应用更新。';
+    if (['updated', 'restart'].includes(result.state))
+        return '本次更新涉及服务端插件，服务端文件已更新，请重启酒馆。';
+    if (result.reason === '未知操作') return bootstrap;
+    return '未能确认同步服务已更新。请查看「扩展设置 → 同步 → 使用教程 → 部署」。' + result.reason;
+}
+async function checkOnLoad(info) {
+    if (!info) return;
+    if (!info.serviceBuild) {
+        globalThis.toastr?.warning(bootstrap);
+        return;
     }
+    const result = await ensureService().catch((e) => ({ state: 'failed', reason: e.message }));
+    if (result.state !== 'current')
+        globalThis.toastr?.warning(updateMessage(result), '同步', { escapeHtml: true, timeOut: 14000 });
+}
+let refreshPrompt;
+export function promptAfterUpdate() {
+    if (refreshPrompt) return refreshPrompt;
+    refreshPrompt = (async () => {
+        const { Popup, POPUP_RESULT } = SillyTavern.getContext();
+        const result = await ensureService().catch((e) => ({ state: 'failed', reason: e.message }));
+        const choice = await Popup.show.confirm('同步已更新', updateMessage(result), {
+            okButton: '立即刷新',
+            cancelButton: '稍后刷新',
+            defaultResult: POPUP_RESULT.NEGATIVE,
+        });
+        if (choice === POPUP_RESULT.AFFIRMATIVE) window.location.reload();
+    })()
+        .catch((e) => console.error('同步更新提示显示失败', e))
+        .finally(() => (refreshPrompt = null));
+    return refreshPrompt;
 }

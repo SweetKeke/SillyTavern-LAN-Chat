@@ -1,4 +1,5 @@
-import { pathToFileURL } from 'node:url';
+import { verify } from 'node:crypto';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
@@ -1768,9 +1769,97 @@ async function start(user) {
         throw e;
     }
 }
+// Signed release counter, independent of the web extension version.
+const SERVICE_BUILD = 1;
+const publisher = 'MCowBQYDK2VwAyEAri+CygUKY+WjVcTWqS6Xl5teo4b+HDSz5wU+Nq70Y0w=';
+const runningFile = fileURLToPath(import.meta.url);
+const runningDigest = digest(fs.readFileSync(runningFile, 'utf8').replace(/\r\n/g, '\n'));
+
+function readService(file) {
+    const stat = fs.lstatSync(file);
+    requireValue(stat.isFile() && stat.size > 0 && stat.size <= 2 * 1024 * 1024, '同步服务文件异常');
+    const bytes = fs.readFileSync(file);
+    const text = bytes.toString('utf8').replace(/\r\n/g, '\n');
+    const sig = /^\/\/ lan-chat-signature: ([A-Za-z0-9+/=]+)\n$/.exec(
+        text.slice(text.lastIndexOf('// lan-chat-signature: ')),
+    );
+    const build = Number(/^const SERVICE_BUILD = (\d+);$/m.exec(text)?.[1]);
+    requireValue(
+        sig &&
+            Number.isSafeInteger(build) &&
+            build > 0 &&
+            verify(
+                null,
+                Buffer.from(text.slice(0, text.lastIndexOf('// lan-chat-signature: '))),
+                { key: Buffer.from(publisher, 'base64'), format: 'der', type: 'spki' },
+                Buffer.from(sig[1], 'base64'),
+            ),
+        '同步服务的签名无效或文件曾被手动修改',
+    );
+    return { build, hash: digest(text), bytes };
+}
+
+// All locations come from the running installation, never a browser or a paired device.
+function installService(user) {
+    requireValue(user?.profile?.admin === true, '请用管理员账户更新同步服务');
+    const installed = readService(runningFile);
+    const pending = installed.hash !== runningDigest;
+    requireValue(
+        installed.build >= SERVICE_BUILD && (!pending || installed.build > SERVICE_BUILD),
+        '磁盘文件与运行版本不符，请手动检查',
+    );
+    const roots = [
+        path.resolve('public/scripts/extensions/third-party'),
+        user.directories.extensions || path.join(user.directories.root, 'extensions'),
+    ];
+    const files = [];
+    for (const root of roots) {
+        if (!fs.existsSync(root)) continue;
+        for (const d of fs.readdirSync(root, { withFileTypes: true })) {
+            if (!d.isDirectory() || !/^SillyTavern-LAN-Chat(?:-main)?$/i.test(d.name)) continue;
+            const src = path.join(root, d.name, 'plugins', 'lan-chat', 'index.mjs');
+            if (fs.existsSync(src)) files.push(src);
+        }
+    }
+    requireValue(
+        files.length === 1,
+        files.length ? '检测到多份同步扩展，请检查安装目录' : '找不到同步扩展中的服务端文件',
+    );
+    const next = readService(files[0]);
+    if (next.hash === installed.hash) return { state: pending ? 'restart' : 'current', build: installed.build };
+    requireValue(next.build > installed.build, '随包版本较旧或发布编号冲突，未替换现有服务');
+    requireValue(
+        path.resolve('plugins/lan-chat/index.mjs') === path.resolve(runningFile) &&
+            !fs.existsSync(path.join(path.dirname(runningFile), '.git')),
+        '当前为独立仓库或自定义安装，请在原目录更新',
+    );
+    const backup = runningFile + '.before-build-' + installed.build + '-' + randomUUID() + '.bak';
+    const tmp = runningFile + '.' + randomUUID() + '.tmp';
+    let written = false;
+    try {
+        fs.writeFileSync(tmp, next.bytes, { flag: 'wx', mode: 0o600 });
+        requireValue(readService(tmp).hash === next.hash, '临时文件校验失败');
+        fs.copyFileSync(runningFile, backup, fs.constants.COPYFILE_EXCL);
+        requireValue(
+            readService(backup).hash === installed.hash && readService(runningFile).hash === installed.hash,
+            '服务文件已变化，更新已中止',
+        );
+        fs.renameSync(tmp, runningFile);
+        written = true;
+        requireValue(readService(runningFile).hash === next.hash, '更新后校验失败');
+        return { state: 'updated', build: next.build };
+    } catch (err) {
+        if (written) atomicReplace(runningFile, installed.bytes);
+        throw err;
+    } finally {
+        if (fs.existsSync(tmp)) fs.unlinkSync(tmp);
+    }
+}
+
 export function init(router) {
     router.post('/action', async (req, res) => {
         try {
+            if (req.body?.op === 'installService441') return res.json(installService(req.user));
             await start(req.user);
             const b = req.body,
                 peer = devices.find((x) => x.id === b.peer);
@@ -1778,6 +1867,7 @@ export function init(router) {
             switch (b.op) {
                 case 'status':
                     result = {
+                        serviceBuild: SERVICE_BUILD,
                         features44: true,
                         resources42: true,
                         details43: true,
@@ -1978,3 +2068,4 @@ export function exit() {
     server?.close();
     udp?.close();
 }
+// lan-chat-signature: P5QfI2r281z9BiJ5mTv1n7vKkhOyOYNFLYqw2p1TOYLMHm2H/O9wDbBMK+jjg/hhWu6InWyqdGgDF0K/Slf5Bw==
