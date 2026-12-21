@@ -62,7 +62,7 @@ const tick = () => new Promise((r) => setTimeout(r, 20)),
     q = (s) => document.querySelector(s);
 await tick();
 assert.equal(q('#extensions_settings .inline-drawer-content button').textContent, '使用教程');
-assert.match(q('.lc-log').textContent, /4.6.0/);
+assert.match(q('.lc-log').textContent, /4.7.0/);
 q('.lc-log button').click();
 q('.lc-launch').click();
 await tick();
@@ -515,4 +515,59 @@ console.log('PASS local portrait preferred on both devices, comparison and missi
     assert.match(messages[3], /未能确认/);
     assert.match(messages[4], /还不支持自动更新/);
     console.log('PASS update prompts for UI-only, restart, failure and first migration');
+}
+
+{
+    const { comparePanel } = await import('./public/scripts/extensions/third-party/lan-chat/compare.mjs');
+    const a = document.createElement('article'),
+        foot = document.createElement('footer');
+    a.innerHTML = '<div class="hero"><div></div></div>';
+    document.body.append(a, foot);
+    const left = { fields: {} },
+        right = { fields: {} };
+    const base = {
+        enabled: false,
+        comment: '条目',
+        extensions: { position: 1, probability: 100 },
+        insertion_order: 0,
+    };
+    for (let i = 0; i <= 5; i++) {
+        left.fields[i] = base;
+        right.fields[i] = {
+            ...base,
+            enabled: true,
+            insertion_order: i ? 10 : 0,
+            constant: i >= 3,
+            extensions: {
+                probability: i >= 2 ? 0 : 100,
+                position: i >= 4 ? 4 : 1,
+                depth: i === 5 ? 0 : undefined,
+            },
+        };
+    }
+    left.fields[6] = base;
+    await comparePanel({
+        a,
+        foot,
+        other: '手机',
+        request: { rel: 'worlds/test.json' },
+        api: async () => ({ left, right }),
+        valid: () => true,
+        rows: [],
+        full: [],
+    });
+    const entries = a.querySelectorAll('.lc-world');
+    assert.equal(entries.length, 7);
+    for (let i = 0; i <= 5; i++) {
+        assert(entries[i].querySelector('.off'));
+        assert(entries[i].querySelector('.on'));
+        if (i < 3) assert.equal(entries[i].querySelectorAll('.lc-book-line mark').length, i * 2);
+        else assert.equal(entries[i].querySelectorAll('.lc-book-table>span').length, 18);
+    }
+    assert.equal(entries[6].querySelectorAll('.lc-book-status span').length, 1);
+    assert.equal(entries[3].querySelectorAll('.lc-shared').length, 4);
+    assert.match(entries[5].textContent, /0%/);
+    a.remove();
+    foot.remove();
+    console.log('PASS worldbook summary thresholds 0–5, status, single side and zero values');
 }

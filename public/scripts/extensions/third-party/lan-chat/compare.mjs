@@ -62,12 +62,10 @@ function readable(v, regex = false) {
     return parts.length ? Object.fromEntries(parts) : undefined;
 }
 function worldSummary(head, l, r, other) {
-    const grid = el('span', '', 'lc-world-meta');
     function values(v) {
         const e = v.extensions || {},
             pos = e.position ?? v.position;
         return [
-            v.disable || v.enabled === false ? '已停用' : '已启用',
             v.constant ? '常驻' : v.vectorized || e.vectorized ? '向量' : '关键词',
             display('position', pos) ?? '—',
             Number(pos) === 4 ? (v.depth ?? e.depth ?? '—') : '—',
@@ -77,16 +75,70 @@ function worldSummary(head, l, r, other) {
                 : (display('probability', v.probability ?? e.probability) ?? '—'),
         ];
     }
-    const a = values(l ?? r),
-        b = values(r ?? l);
-    ['状态', '触发策略', '插入位置', '深度', '顺序', '概率'].forEach((title, i) => {
-        const item = el('span');
-        item.append(el('small', title));
-        if (a[i] === b[i]) item.append(String(a[i]));
-        else item.append(el('mark', '本机 ' + a[i]), el('mark', other + ' ' + b[i]));
-        grid.append(item);
-    });
+    const labels = ['触发策略', '插入位置', '深度', '顺序', '概率'];
+    const a = values(l ?? r).map(String),
+        b = values(r ?? l).map(String);
+    const changed = a.map((v, i) => v !== b[i]);
+    const table = changed.filter(Boolean).length >= 3;
+    head.classList.add('lc-book-summary');
+    const title = el('span', '', 'lc-book-name');
+    title.append(...head.childNodes);
+    const status = el('span', '', 'lc-book-status');
+    for (const [device, value] of [
+        ['本机', l],
+        [other, r],
+    ]) {
+        if (!value) continue;
+        const off = value.disable || value.enabled === false;
+        const dot = el('span', device, off ? 'off' : 'on');
+        dot.title = device + (off ? '已停用' : '已启用');
+        dot.setAttribute('role', 'img');
+        dot.setAttribute('aria-label', dot.title);
+        status.append(dot);
+    }
+    const top = el('span', '', 'lc-book-top');
+    top.append(title, status);
+    head.append(top);
+    const grid = el('span', '', table ? 'lc-book-table' : 'lc-book-line');
     head.append(grid);
+    if (table) {
+        const rows = [
+            ['设备', ...labels],
+            ['本机', ...a],
+            [other, ...b],
+        ];
+        for (const [n, row] of rows.entries()) {
+            for (const [i, text] of row.entries()) {
+                const cell = el('span', text);
+                cell.style.setProperty('--r', n + 1);
+                cell.style.setProperty('--c', i + 1);
+                if (n === 0) cell.className = 'lc-book-label';
+                else {
+                    cell.className = n === 1 ? 'lc-local' : 'lc-remote';
+                    if (i && !changed[i - 1]) cell.classList.add('lc-shared');
+                    cell.title = row[0] + ' · ' + labels[i - 1] + ' ' + text;
+                    if (!i) cell.title = text;
+                }
+                grid.append(cell);
+            }
+        }
+        return;
+    }
+    for (const [i, text] of a.entries()) {
+        if (!changed[i] && text === '—') continue;
+        const field = el('span', '', 'lc-book-value');
+        if (i >= 2) field.append(labels[i] + ' ');
+        if (!changed[i]) field.append(text);
+        else {
+            const left = el('mark', text, 'lc-local'),
+                right = el('mark', b[i], 'lc-remote');
+            left.title = '本机 · ' + labels[i];
+            right.title = other + ' · ' + labels[i];
+            field.append(left, ' / ', right);
+            field.setAttribute('aria-label', labels[i] + ' 本机 ' + text + '，' + other + ' ' + b[i]);
+        }
+        grid.append(field);
+    }
 }
 function pair(parent, x, y, other) {
     if (x === undefined || y === undefined) {
@@ -684,7 +736,9 @@ export async function comparePanel({
                             ? '仅本机'
                             : '有修改';
                     const count = Array.isArray(l ?? r) && (!l || !r) ? ' · ' + (l ?? r).length + ' 条' : '';
-                    head.append(el('small', state + count));
+                    if (!entry(k) || !l || !r || equal) head.append(el('small', state + count));
+                    else if (!same(l.content, r.content)) head.append(el('small', '正文不同'));
+                    else if (!same(l.key ?? l.keys, r.key ?? r.keys)) head.append(el('small', '关键词不同'));
                     if (entry(k)) {
                         row.classList.add('lc-world');
                         worldSummary(head, l, r, other);

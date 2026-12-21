@@ -128,7 +128,7 @@ export function mount(launch, help) {
     tutorial.type = 'button';
     tutorial.className = 'menu_button lc-tutorial';
     tutorial.onclick = help;
-    const log = el('button', '更新日志 · 4.6.0');
+    const log = el('button', '更新日志 · 4.7.0');
     log.type = 'button';
     log.className = 'menu_button lc-tutorial';
     function showLog() {
@@ -137,10 +137,13 @@ export function mount(launch, help) {
         const close = el('button', '知道了');
         close.onclick = () => d.close();
         d.onclose = () => d.remove();
-        d.append(el('strong', '同步 · 4.6.0'));
+        d.append(el('strong', '同步 · 4.7.0'));
         for (const [title, ...lines] of [
-            ['新增', '预设和美化各有独立分页。同步扩展有新版本时，扩展图标和同步标题旁会出现小红点。'],
-            ['优化', '手机顶部标签改为单行，左右滑动查看更多分类。'],
+            [
+                '优化',
+                '世界书条目按差异数量显示单行摘要、双色数值或两端对照表。',
+                '标题旁的实心圆表示启用，空心圆表示停用。展开仍可查看正文和详细设置。',
+            ],
         ]) {
             const list = el('ul');
             for (const line of lines) list.append(el('li', line));
@@ -157,9 +160,9 @@ export function mount(launch, help) {
     content.append(tutorial, tip, log);
     try {
         const key = 'lan-chat:release';
-        if (localStorage.getItem(key) !== '4.6.0') {
+        if (localStorage.getItem(key) !== '4.7.0') {
             showLog();
-            localStorage.setItem(key, '4.6.0');
+            localStorage.setItem(key, '4.7.0');
         }
     } catch {}
     const faq = disclosure(content, '常见问题与连接排查').content;

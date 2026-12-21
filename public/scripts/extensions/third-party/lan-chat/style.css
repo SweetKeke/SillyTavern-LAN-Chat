@@ -1228,33 +1228,136 @@ dialog.lc4.lc-log {
 .lc4 .lc-pair.lc-single {
     grid-template-columns: minmax(0, 1fr);
 }
-.lc4 .lc-world-meta {
-    display: grid;
-    grid-template-columns: 1fr 1.2fr 2fr 0.9fr 0.9fr 1fr;
-    gap: 6px;
-    margin: 10px 0 2px;
+.lc4 .lc-field summary.lc-book-summary {
+    display: block;
+    list-style: none;
+    container-type: inline-size;
+    line-height: 1.55;
+}
+.lc-book-summary::-webkit-details-marker {
+    display: none;
+}
+.lc4 .lc-book-top,
+.lc4 .lc-book-status,
+.lc4 .lc-book-status > span,
+.lc4 .lc-book-line {
+    display: flex;
+    align-items: center;
+}
+.lc4 .lc-book-top {
+    flex-wrap: wrap;
+    gap: 3px 12px;
+    justify-content: space-between;
+}
+.lc4 .lc-book-name {
+    font-weight: 600;
+    min-width: 0;
+}
+.lc4 .lc-book-name:before {
+    content: '▸';
+    margin-right: 7px;
+    color: #897781;
+}
+.lc4 details[open] > .lc-book-summary > .lc-book-top > .lc-book-name:before {
+    content: '▾';
+}
+.lc4 .lc-book-status {
+    margin-left: auto;
+    gap: 13px;
+    font-size: 13px;
+    color: #62545e;
+}
+.lc4 .lc-book-status > span {
+    white-space: nowrap;
+    gap: 5px;
+}
+.lc4 .lc-book-status > span:before {
+    content: '';
+    width: 10px;
+    height: 10px;
+    border-radius: 50%;
+    box-sizing: border-box;
+    border: 1.5px solid #a2969e;
+}
+.lc4 .lc-book-status > .on:before {
+    background: #b2718c;
+    border-color: #b2718c;
+}
+.lc4 .lc-book-line {
+    flex-wrap: wrap;
+    margin-top: 7px;
+    gap: 5px 0;
+    color: #655961;
     font-size: 13px;
 }
-.lc4 .lc-world-meta > span {
-    display: flex;
-    flex-direction: column;
-    background: #faf7f8;
-    border-radius: 6px;
-    padding: 5px 7px;
-    line-height: 1.6;
+.lc4 .lc-book-value:not(:last-child):after {
+    content: '·';
+    margin: 0 9px;
+    color: #ac96a1;
 }
-.lc4 .lc-field summary .lc-world-meta small {
-    margin: 0;
-    color: #796974;
-    font-size: 11px;
+.lc4 .lc-book-value mark {
+    font: inherit;
+    border-radius: 4px;
+    padding: 2px 4px;
+    white-space: nowrap;
 }
-.lc4 .lc-world-meta mark {
-    background: #f3e2e9;
-    color: #754059;
+.lc4 .lc-book-summary .lc-local {
+    background: #faedf1;
+    color: #8c455e;
 }
-.lc4 .lc-world-meta mark + mark {
-    background: #ebeef7;
-    color: #455072;
+.lc4 .lc-book-summary .lc-remote {
+    background: #edf3fc;
+    color: #385b86;
+}
+.lc4 .lc-book-table {
+    display: grid;
+    grid-template-columns: 1fr 1.35fr 2fr 0.85fr 0.85fr 1fr;
+    margin-top: 7px;
+    font-size: 13px;
+    text-align: center;
+    border-radius: 7px;
+    overflow: hidden;
+}
+.lc4 .lc-book-table > span {
+    grid-row: var(--r);
+    grid-column: var(--c);
+    padding: 4px 2px;
+    align-content: center;
+}
+.lc4 .lc-book-table .lc-shared {
+    color: #655961;
+    background: #faf8f9;
+}
+.lc4 .lc-book-label {
+    font-size: 12px;
+    color: #807079;
+}
+.lc4 .lc-book-line:empty {
+    display: none;
+}
+@container (max-width:390px) {
+    .lc4 .lc-book-table {
+        grid-template-columns: 5em repeat(2, minmax(0, 1fr));
+        font-size: 12px;
+    }
+    .lc4 .lc-book-table > span {
+        grid-row: var(--c);
+        grid-column: var(--r);
+        padding: 2px;
+    }
+    .lc4 .lc-book-table > span:nth-child(6n + 1) {
+        font-weight: 600;
+    }
+    .lc4 .lc-book-label {
+        background: #faf8f9;
+    }
+    .lc4 .lc-book-status,
+    .lc4 .lc-book-line {
+        font-size: 12px;
+    }
+    .lc4 .lc-book-value:not(:last-child):after {
+        margin: 0 5px;
+    }
 }
 .lc4 .lc-world > details[open] > summary {
     padding-bottom: 10px;
@@ -1286,11 +1389,6 @@ dialog.lc4.lc-log {
 .lc4 .lc-save-art:disabled {
     opacity: 0.55;
 }
-@media (max-width: 1100px) {
-    .lc4 .lc-world-meta {
-        grid-template-columns: 1fr 1fr 1.6fr;
-    }
-}
 @media (max-width: 600px) {
     .lc4.detail > footer {
         flex-wrap: wrap;
@@ -1303,13 +1401,6 @@ dialog.lc4.lc-log {
         font-size: 13px;
         padding: 7px 8px;
         min-width: 0;
-    }
-    .lc4 .lc-world-meta {
-        font-size: 12px;
-        gap: 4px;
-    }
-    .lc4 .lc-world-meta > span {
-        padding: 4px;
     }
     .lc4 .lc-pick {
         font-size: 12px;
