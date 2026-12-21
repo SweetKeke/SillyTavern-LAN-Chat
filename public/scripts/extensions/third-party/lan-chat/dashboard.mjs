@@ -1,6 +1,7 @@
-import { installPreset, companion, portraits } from './assets.mjs?v=4.2.1';
-import { pages } from './guide.mjs?v=4.2.1';
-import { renderImports } from './sync.mjs?v=4.2.1';
+import { comparePanel } from './compare.mjs?v=4.3.0';
+import { installPreset, companion, portraits } from './assets.mjs?v=4.3.0';
+import { pages } from './guide.mjs?v=4.3.0';
+import { renderImports } from './sync.mjs?v=4.3.0';
 const el = (tag, text = '', cls = '') =>
     Object.assign(document.createElement(tag), { textContent: text, className: cls });
 const btn = (text, fn, cls = '') => Object.assign(el('button', text, cls), { type: 'button', onclick: fn });
@@ -78,6 +79,8 @@ export function dashboard({ api, context, peer, refresh }) {
     };
     let cursor,
         canPreview = false,
+        canCompare = false,
+        bothUpdated = false,
         hasRefresh = false,
         monitor;
     const thumbs = portraits(api);
@@ -358,6 +361,8 @@ export function dashboard({ api, context, peer, refresh }) {
             if (target !== key) return;
             const { local, other: remote } = await api('catalog4', { peer: key });
             if (run !== seq) return;
+            canCompare = !!local.details43;
+            bothUpdated = canCompare && remote.details43;
             canPreview = !!(local.resources42 && remote.resources42);
             compatible = local.chunkSize === 5242880 && remote.chunkSize === 5242880;
             if (!Array.isArray(local.items) || !Array.isArray(remote.items))
@@ -606,8 +611,7 @@ export function dashboard({ api, context, peer, refresh }) {
         if (!/^characters\/[^/]+\.png$/i.test(rel)) return;
         const item = cardTab ? r : rows.find((x) => x.path === rel);
         const name = rel.split('/')[1];
-        // The main portrait belongs to this device. Only an explicit comparison
-        // or a missing local card should select the peer's thumbnail.
+        // Explicit side previews always show the original, even for placeholders.
         const remote = side === 'b' || (!side && !item?.a && !!item?.b);
         const img = el('img');
         img.alt = (remote ? other : '本机') + '卡面 · ' + name;
@@ -623,11 +627,21 @@ export function dashboard({ api, context, peer, refresh }) {
                 return;
             }
             thumbs.show(img, { peer: key, rel, hash: item.b.hash });
-        } else img.src = '/thumbnail?type=avatar&file=' + encodeURIComponent(name) + '&v=' + (item?.a?.hash || '');
+        } else {
+            const localUrl =
+                '/thumbnail?type=avatar&file=' + encodeURIComponent(name) + '&v=' + (item?.a?.hash || '');
+            if (!side && canCompare && canPreview && item?.a?.hash && item.b?.hash && !item.same) {
+                img.addEventListener('load', () => {
+                    if (img.src.startsWith('data:')) img.alt = img.title = other + '卡面 · ' + name;
+                });
+                thumbs.show(img, { peer: key, rel, hash: item.b.hash, localHash: item.a.hash, localUrl });
+            } else img.src = localUrl;
+        }
     }
 
     function batch() {
         $('footer .batch')?.remove();
+        if ($('footer .lc-merge')) return;
         if (picked.size)
             $('footer').prepend(
                 btn(
@@ -726,6 +740,24 @@ export function dashboard({ api, context, peer, refresh }) {
                 }
             }
         } else a.append(el('h3', status(r)));
+        if ((group === 1 || group === 2) && r.a && r.b && !r.same) {
+            if (!bothUpdated) a.append(el('small', '查看差异和局部同步需两端更新同步服务至 4.3 并重启酒馆。'));
+            else
+                comparePanel({
+                    a,
+                    foot,
+                    other,
+                    request: args(r),
+                    batch,
+                    api,
+                    valid: () => n === token && modal.open,
+                    done: async (result) => {
+                        picked.delete(r);
+                        await check(false);
+                        notice(result.message + ' · ' + result.rel);
+                    },
+                });
+        }
         foot.append(el('small', '覆盖前自动备份'));
         const action = (text, m, primary = false) => {
             const plan = companion(rows, r, m);

@@ -237,3 +237,47 @@ for (const [a, b] of [
 }
 assert.deepEqual(thumbsRequested, ['phone', 'pc', 'only-remote']);
 console.log('PASS local portrait preferred on both devices, comparison and missing-card fallback');
+{
+    const localCard = { ...card, hash: 'placeholder' },
+        remoteCard = { ...card, hash: 'actual' };
+    let sent;
+    globalThis.fetch = async (_, req) => {
+        const x = JSON.parse(req.body);
+        if (x.op === 'catalog4')
+            return Response.json({
+                local: { resources42: true, details43: true, items: [localCard] },
+                other: { resources42: true, details43: true, items: [remoteCard] },
+            });
+        if (x.op === 'thumbnail42') return Response.json({ jpeg: '/9j/actual' });
+        if (x.op === 'details43')
+            return Response.json({
+                left: { fields: { description: '一样', first_mes: 'A', tags: [] } },
+                right: { fields: { description: '一样', first_mes: '<script>test</script>' } },
+            });
+        if (x.op === 'merge43') sent = x;
+        return Response.json({});
+    };
+    q('.check').click();
+    await tick();
+    q('nav button:nth-child(2)').click();
+    await tick();
+    assert(q('.hero img').src.endsWith('/9j/actual'));
+    q('article > button.primary').click();
+    await tick();
+    assert.equal(document.querySelectorAll('.lc-field').length, 2);
+    assert(q('.lc-field:last-child input').disabled);
+    q('.lc-field summary').click();
+    await tick();
+    assert(q('.lc-pair').textContent.includes('<script>test</script>'));
+    assert(!q('.lc-pair script'));
+    q('.lc-field input').click();
+    q('.lc-direction button:last-child').click();
+    assert(!q('.lc-field input').checked);
+    assert(!q('.lc-field:last-child input').disabled);
+    q('.lc-field input').click();
+    q('footer .primary').click();
+    await tick();
+    assert.deepEqual(sent.keys, ['first_mes']);
+    assert.equal(sent.mode, 'push');
+    console.log('PASS compare changed fields only, escaped text, direction reset and selected keys');
+}

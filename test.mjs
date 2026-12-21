@@ -217,6 +217,76 @@ if (process.argv[2]) {
         assert.equal((await send(auto)).offset, unit);
         assert.equal((await send(auto)).rel, chatFile);
         assert.equal(fs.readFileSync(path.join(rootA, chatFile), 'utf8'), long);
+        {
+            const book = 'worlds/Example.json';
+            const writeBook = (dir, data) => {
+                fs.mkdirSync(path.join(dir, 'worlds'), { recursive: true });
+                fs.writeFileSync(path.join(dir, book), JSON.stringify({ entries: data, custom: 'keep' }));
+            };
+            const entry = (uid, content) => ({ uid, content, comment: '条目' + uid, key: ['示例'] });
+            writeBook(rootA, { 0: entry(0, '电脑'), 1: entry(1, '保留') });
+            writeBook(rootB, { 0: entry(0, '手机'), 2: entry(2, '新增') });
+            const bookRequest = await inspect(book);
+            const sides = await a('details43', bookRequest);
+            assert.equal(sides.right.fields[0].content, '手机');
+            assert.ok((await a('merge43', { ...bookRequest, keys: ['1'] })).error);
+            assert.ok((await a('merge43', { ...bookRequest, keys: ['0'], confirm: false })).error);
+            assert.equal((await a('merge43', { ...bookRequest, keys: ['2'] })).rel, book);
+            assert.ok((await a('merge43', { ...bookRequest, keys: ['0'] })).error);
+            const readBook = (dir) => JSON.parse(fs.readFileSync(path.join(dir, book), 'utf8'));
+            assert.deepEqual(readBook(rootA), {
+                entries: { 0: entry(0, '电脑'), 1: entry(1, '保留'), 2: entry(2, '新增') },
+                custom: 'keep',
+            });
+            assert.equal((await a('merge43', { ...(await inspect(book)), mode: 'push', keys: ['0'] })).rel, book);
+            assert.equal(readBook(rootB).entries[0].content, '电脑');
+            assert.equal(readBook(rootB).entries[2].content, '新增');
+            console.log('PASS world entry selection, push/pull, stale refusal and preserved siblings');
+            if (process.env.ST_TEST_ROOT) {
+                const st = process.env.ST_TEST_ROOT;
+                const codec = await import(pathToFileURL(path.join(st, 'src/character-card-parser.js')).href);
+                const rel = 'characters/Default.png';
+                const file = path.join(rootA, rel);
+                const def = fs.readFileSync(path.join(st, 'public/img/ai4.png'));
+                const cardData = (first_mes, description) =>
+                    JSON.stringify({
+                        first_mes,
+                        data: { name: 'Example', first_mes, description, extensions: { world: description } },
+                    });
+                const localPng = codec.write(def, cardData('旧开场', '保留'));
+                fs.writeFileSync(file, localPng);
+                fs.writeFileSync(path.join(rootB, rel), codec.write(png, cardData('新开场', '对方')));
+                const params = await inspect(rel);
+                const thumb = await a('thumbnail42', { peer, rel, localHash: params.mine, hash: params.theirs });
+                assert.ok(thumb.jpeg?.startsWith('/9j/'), thumb.error);
+                assert.equal(
+                    (
+                        await b('thumbnail42', {
+                            peer: (await b('status')).devices[0].id,
+                            rel,
+                            localHash: params.theirs,
+                            hash: params.mine,
+                        })
+                    ).local,
+                    true,
+                );
+                const beforeCard = await a('details43', params);
+                assert.notEqual(beforeCard.left.art, beforeCard.right.art);
+                assert.equal((await a('merge43', { ...params, keys: ['first_mes'] })).rel, rel);
+                const afterCard = JSON.parse(codec.read(fs.readFileSync(file)));
+                assert.equal(afterCard.first_mes, '新开场');
+                assert.equal(afterCard.data.first_mes, '新开场');
+                assert.equal(afterCard.data.description, '保留');
+                assert.equal(afterCard.data.extensions.world, '保留');
+                assert.equal((await a('details43', await inspect(rel))).left.art, beforeCard.left.art);
+                const log = (await a('history4')).find((x) => x.rel === rel);
+                await a('restore4', { id: log.id, confirm: true });
+                assert.deepEqual(fs.readFileSync(file), localPng);
+                console.log(
+                    'PASS default artwork fallback, local priority, selective PNG data, preserved art and rollback',
+                );
+            }
+        }
         const huge = 'worlds/test.json';
         fs.mkdirSync(path.join(rootB, 'worlds'), { recursive: true });
         fs.writeFileSync(

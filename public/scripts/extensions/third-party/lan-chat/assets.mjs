@@ -69,7 +69,8 @@ export function portraits(api) {
                 jobs.set(
                     id,
                     api('thumbnail42', req)
-                        .then(({ jpeg }) => {
+                        .then(({ jpeg, local }) => {
+                            if (local) return req.localUrl;
                             if (!jpeg || jpeg.length > 350000 || !jpeg.startsWith('/9j/')) throw Error('预览无效');
                             const src = 'data:image/jpeg;base64,' + jpeg;
                             if (cache.size >= 72) cache.delete(cache.keys().next().value);
@@ -82,7 +83,10 @@ export function portraits(api) {
                 .then((src) => {
                     if (job.img.isConnected) job.img.src = src;
                 })
-                .catch(() => job.img.onerror?.())
+                .catch(() => {
+                    if (req.localUrl) job.img.src = req.localUrl;
+                    else job.img.onerror?.();
+                })
                 .finally(() => {
                     busy--;
                     drain();
@@ -108,7 +112,7 @@ export function portraits(api) {
             queue.length = 0;
         },
         show(img, req) {
-            const id = req.peer + ':' + req.hash;
+            const id = JSON.stringify([req.peer, req.hash, req.localHash, req.rel]);
             if (cache.has(id)) {
                 img.src = cache.get(id);
                 return;

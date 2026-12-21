@@ -343,6 +343,160 @@ function artwork(file) {
         fs.closeSync(fd);
     }
 }
+const worldPath = /^worlds\/[^/]+\.json$/i;
+const plain = (value) => !!value && typeof value === 'object' && !Array.isArray(value);
+const fieldNames = [
+    'name',
+    'description',
+    'personality',
+    'scenario',
+    'first_mes',
+    'alternate_greetings',
+    'mes_example',
+    'creator_notes',
+    'system_prompt',
+    'post_history_instructions',
+    'tags',
+    'creator',
+    'character_version',
+    'character_book',
+    'group_only_greetings',
+    'nickname',
+    'creator_notes_multilingual',
+    'source',
+    'assets',
+];
+const safeKey = (key) => !['__proto__', 'prototype', 'constructor'].includes(key);
+const validUid = (key) => /^(0|[1-9]\d{0,14})$/.test(key);
+function checkEntry(key, value) {
+    requireValue(validUid(key) && plain(value) && String(value.uid) === key, '世界书条目编号异常，无法安全合并');
+}
+async function readResource(rel, hash) {
+    requireValue(
+        typeof rel === 'string' &&
+            (cardPath.test(rel) || worldPath.test(rel)) &&
+            typeof hash === 'string' &&
+            hash.length === 64,
+        '请选择角色卡或世界书',
+    );
+    const card = cardPath.test(rel);
+    const codec = card ? await import(pathToFileURL(path.resolve('src/character-card-parser.js')).href) : null;
+    const info = sourceInfo(rel, hash);
+    requireValue(
+        info.size <= (card ? 32 : 8) * 1024 * 1024,
+        '详情支持 32 MiB 以内的 PNG 或 8 MiB 以内的世界书，仍可整份同步',
+    );
+    const file = allowedFile(rel),
+        bytes = fs.readFileSync(file);
+    requireValue(digest(bytes) === hash, '文件已变化，请重新检查');
+    const root = JSON.parse(card ? codec.read(bytes) : bytes.toString('utf8'));
+    requireValue(plain(root), '资源格式异常');
+    const fields = Object.create(null);
+    let art;
+    if (card) {
+        const data = root.data ?? root;
+        requireValue(plain(data) && typeof data.name === 'string', '无法识别角色卡');
+        for (const key of fieldNames) if (Object.hasOwn(data, key)) fields[key] = data[key];
+        if (plain(data.extensions))
+            for (const [key, value] of Object.entries(data.extensions))
+                if (safeKey(key)) fields['ext.' + key] = value;
+        art = digest(artwork(file));
+    } else {
+        requireValue(plain(root.entries), '仅支持酒馆标准世界书');
+        for (const [key, value] of Object.entries(root.entries)) {
+            checkEntry(key, value);
+            fields[key] = value;
+        }
+    }
+    requireValue(Buffer.byteLength(JSON.stringify(fields)) <= FILE_LIMIT, '详情文本超过 8 MiB，请使用整份同步');
+    return { root, bytes, codec, view: { fields, art } };
+}
+async function mergeResource(rel, hash, patch) {
+    requireValue(
+        plain(patch) && Object.keys(patch).length > 0 && Buffer.byteLength(JSON.stringify(patch)) <= FILE_LIMIT,
+        '请选择要同步的内容，最多 8 MiB',
+    );
+    const { root, bytes, codec } = await readResource(rel, hash);
+    for (const [key, value] of Object.entries(patch)) {
+        if (!codec) {
+            checkEntry(key, value);
+            root.entries[key] = value;
+        } else {
+            const data = root.data ?? root;
+            if (key.startsWith('ext.')) {
+                const prop = key.slice(4);
+                requireValue(safeKey(prop), '扩展字段无效');
+                data.extensions ??= {};
+                requireValue(plain(data.extensions), '扩展格式不兼容');
+                data.extensions[prop] = value;
+            } else {
+                requireValue(fieldNames.includes(key), '未知角色字段');
+                data[key] = value;
+                if (
+                    Object.hasOwn(root, key) ||
+                    ['name', 'description', 'personality', 'first_mes', 'mes_example', 'scenario'].includes(key)
+                )
+                    root[key] = value;
+                if (key === 'creator_notes' && Object.hasOwn(root, 'creatorcomment')) root.creatorcomment = value;
+            }
+        }
+    }
+    const json = JSON.stringify(root);
+    const output = codec ? codec.write(bytes, json) : Buffer.from(json);
+    requireValue(output.length <= (codec ? 32 : 8) * 1024 * 1024, '合并后文件超出详情限制');
+    const tmp = allowedFile(rel) + '.' + randomUUID() + '.tmp';
+    fs.writeFileSync(tmp, output, { flag: 'wx', mode: 0o600 });
+    try {
+        return finishFile(tmp, rel, hash, digest(output), '同步所选内容');
+    } finally {
+        if (fs.existsSync(tmp)) fs.unlinkSync(tmp);
+    }
+}
+async function compareResource(peer, b) {
+    const { rel, mine, theirs, keys, mode } = b;
+    const local = (await readResource(rel, mine)).view;
+    if (b.op === 'details43') {
+        const remote = await call(peer, { op: 'fields43', rel, hash: theirs });
+        requireValue(plain(remote.fields), '请更新对方同步服务');
+        return { left: local, right: remote };
+    }
+    requireValue(
+        b.confirm === true && ['push', 'pull'].includes(mode) && Array.isArray(keys) && keys.length > 0,
+        '请确认同步方向和内容',
+    );
+    const source = mode === 'push' ? local : await call(peer, { op: 'fields43', rel, hash: theirs });
+    const patch = Object.create(null);
+    for (const key of keys) {
+        requireValue(typeof key === 'string' && Object.hasOwn(source.fields, key), '所选内容已变化');
+        patch[key] = source.fields[key];
+    }
+    if (mode === 'push') {
+        verifyTarget(rel, mine);
+        return call(peer, { op: 'merge43', rel, hash: theirs, patch });
+    }
+    return mergeResource(rel, mine, patch);
+}
+const defaults = new Map();
+let defaultPixels;
+function pixels(image) {
+    const { width, height, data } = image.bitmap;
+    return width + 'x' + height + ':' + digest(data);
+}
+async function isDefault(rel, hash) {
+    requireValue(cardPath.test(rel) && typeof hash === 'string' && hash.length === 64, '请选择角色卡');
+    sourceInfo(rel, hash);
+    if (defaults.has(hash)) return defaults.get(hash);
+    const { Jimp } = await import(pathToFileURL(path.resolve('src/jimp.js')).href);
+    defaultPixels ??= pixels(await Jimp.read(artwork(path.resolve('public/img/ai4.png'))));
+    const bytes = artwork(allowedFile(rel));
+    const dims = bytes.readUInt32BE(16) + 'x' + bytes.readUInt32BE(20) + ':';
+    const match = defaultPixels.startsWith(dims) && pixels(await Jimp.read(bytes)) === defaultPixels;
+    sourceInfo(rel, hash);
+    if (defaults.size >= 4096) defaults.delete(defaults.keys().next().value);
+    defaults.set(hash, match);
+    return match;
+}
+
 let thumbnailQueue = Promise.resolve();
 const thumbnails = new Map();
 async function thumbnail(rel, hash) {
@@ -446,7 +600,7 @@ function catalog() {
             }
         }
     }
-    return { version: 4, resources42: true, chunkSize: BLOCK, items: result };
+    return { version: 4, resources42: true, details43: true, chunkSize: BLOCK, items: result };
 }
 function snapshot(rel, expected) {
     const buf = readBytes(rel);
@@ -943,6 +1097,8 @@ async function remote(req, res) {
                 }
             }
             if (b.op === 'catalog4') result = catalog();
+            else if (b.op === 'fields43') result = (await readResource(b.rel, b.hash)).view;
+            else if (b.op === 'merge43') result = await mergeResource(b.rel, b.hash, b.patch);
             else if (b.op === 'thumb42') result = await queuedThumb(b.rel, b.hash);
             else if (b.op === 'read41') result = readPart(b);
             else if (b.op === 'brief41') result = brief(b.rel, b.hash, b.prefix);
@@ -1234,6 +1390,7 @@ export function init(router) {
                 case 'status':
                     result = {
                         resources42: true,
+                        details43: true,
                         revision,
                         version: 4,
                         addresses: Object.values(os.networkInterfaces())
@@ -1305,7 +1462,19 @@ export function init(router) {
                 case 'preset42':
                     result = localPreset(b.rel);
                     break;
+                case 'details43':
+                case 'merge43':
+                    result = await compareResource(currentPeer(peer), b);
+                    break;
                 case 'thumbnail42': {
+                    if (b.localHash) {
+                        const task = thumbnailQueue.then(() => isDefault(b.rel, b.localHash));
+                        thumbnailQueue = task.catch(() => {});
+                        if (!(await task)) {
+                            result = { local: true };
+                            break;
+                        }
+                    }
                     requireValue(cardPath.test(b.rel), '请选择角色 PNG');
                     const { jpeg } = await call(currentPeer(peer), { op: 'thumb42', rel: b.rel, hash: b.hash });
                     requireValue(

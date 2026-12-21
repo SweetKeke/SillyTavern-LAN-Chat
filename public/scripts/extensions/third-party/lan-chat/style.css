@@ -903,3 +903,118 @@ dialog.lc4.lc-sub.lc-guide[open] {
     padding: 10px 14px;
     font-size: 14px;
 }
+.lc4 article > button.primary {
+    padding: 9px 18px;
+    border-radius: 10px;
+    margin: 0 10px 12px 0;
+}
+.lc4 .lc-compare:not(:empty) {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    gap: 12px;
+    margin: 14px 0;
+    font-size: 14px;
+    line-height: 1.6;
+}
+.lc4 .lc-direction {
+    display: flex;
+    padding: 4px;
+    background: #f6f0f3;
+    border-radius: 12px;
+    gap: 5px;
+}
+.lc4 .lc-direction button {
+    flex: 1;
+    padding: 8px 3px;
+    font-size: 14px;
+    border-radius: 9px;
+}
+.lc4 .lc-direction button[aria-pressed='true'] {
+    background: #fffdfd;
+    color: #774a63;
+    box-shadow: 0 1px 5px #5432441c;
+    font-weight: 600;
+}
+.lc4 .lc-fields {
+    display: grid;
+    gap: 10px;
+    grid-template-columns: minmax(0, 1fr);
+}
+.lc4 .lc-field {
+    border: 1px solid var(--hair);
+    padding: 12px;
+    border-radius: 12px;
+    display: grid;
+    grid-template-columns: 22px minmax(0, 1fr);
+    gap: 8px;
+    align-items: start;
+    background: #fff;
+}
+.lc4 .lc-field:has(input:checked) {
+    border-color: #bf9eae;
+}
+.lc4 .lc-field input[type='checkbox'] {
+    width: 18px;
+    height: 18px;
+    accent-color: #976c82;
+    margin: 3px 0;
+    cursor: pointer;
+}
+.lc4 .lc-field input:disabled {
+    opacity: 0.28;
+    cursor: default;
+}
+.lc4 .lc-field summary {
+    cursor: pointer;
+    overflow-wrap: anywhere;
+    line-height: 24px;
+}
+.lc4 .lc-field summary small {
+    margin-left: 10px;
+    color: #896479;
+    font-size: 12px;
+}
+.lc4 .lc-field details > b {
+    display: block;
+    margin: 14px 0 4px;
+    font-weight: 500;
+}
+.lc4 .lc-pair {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 8px;
+    margin: 8px 0;
+}
+.lc4 .lc-pair > div {
+    background: #faf4f6;
+    padding: 10px 12px;
+    border-radius: 9px;
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+    user-select: text;
+    font-size: 14px;
+    line-height: 1.75;
+}
+.lc4 .lc-pair > div + div {
+    background: #f3f5fa;
+}
+.lc4 .lc-pair small {
+    display: block;
+    margin-bottom: 6px;
+    font-size: 12px;
+    color: #675964;
+}
+.lc4 .lc-pair mark {
+    color: inherit;
+    background: #ebccd7;
+    border-radius: 3px;
+}
+.lc4 .lc-pair > div + div mark {
+    background: #d4def4;
+}
+@media (max-width: 760px) {
+    .lc4 .lc-pair {
+        grid-template-columns: minmax(0, 1fr);
+        margin-left: -30px;
+    }
+}
