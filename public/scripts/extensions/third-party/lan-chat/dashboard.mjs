@@ -1,19 +1,30 @@
-import { comparePanel } from './compare.mjs?v=4.3.1';
-import { installPreset, companion, portraits } from './assets.mjs?v=4.3.1';
-import { pages } from './guide.mjs?v=4.3.1';
-import { renderImports } from './sync.mjs?v=4.3.1';
+import { comparePanel } from './compare.mjs?v=4.4.0';
+import { installPreset, companion, portraits } from './assets.mjs?v=4.4.0';
+import { pages, commands, mount } from './guide.mjs?v=4.4.0';
+import { renderImports } from './sync.mjs?v=4.4.0';
 const el = (tag, text = '', cls = '') =>
     Object.assign(document.createElement(tag), { textContent: text, className: cls });
 const btn = (text, fn, cls = '') => Object.assign(el('button', text, cls), { type: 'button', onclick: fn });
-const groups = ['聊天进度', '角色卡', '世界书', '更多资源', '同步历史'];
-const kind = (id) => ({ chats: 0, characters: 1, worlds: 2 })[id] ?? 3;
+const groups = ['聊天进度', '角色卡', '用户设定', '世界书', '更多资源', '同步历史'];
+const kind = (id) => ({ chats: 0, characters: 1, personas: 5, worlds: 2 })[id] ?? 3;
 const tab = String(Math.random());
 export function dashboard({ api, context, peer, refresh }) {
-    const launch = btn('⇄　同步', open, 'menu_button lc-launch');
-    document.querySelector('#extensions_settings').append(launch);
+    const launch = el('div', '', 'list-group-item flex-container flexGap5 lc-launch'),
+        caption = el('span', '同步');
+    launch.append(el('i', '', 'fa-solid fa-mobile-screen extensionsMenuExtensionButton'), caption);
+    launch.onclick = open;
+    launch.tabIndex = 0;
+    launch.setAttribute('role', 'button');
+    launch.onkeydown = (e) => {
+        if (e.key === 'Enter' || e.key === ' ') {
+            e.preventDefault();
+            open();
+        }
+    };
+    mount(launch, help);
     const modal = el('dialog', '', 'lc4');
     document.body.append(modal);
-    modal.innerHTML = `<header><strong><i class="fa-solid fa-arrows-rotate"></i> 同步</strong><button class="connection"></button><button class="guide" aria-label="首次使用指南" title="首次使用指南">?</button><span></span><button class="check" aria-label="检查更新" title="检查更新"><i class="fa-solid fa-rotate"></i> 检查更新</button><button class="preferences" aria-label="同步偏好"><i class="fa-solid fa-gear"></i></button><button class="exit" aria-label="关闭">×</button></header><nav></nav><small role="status"></small><main><aside><input type="search" placeholder="搜索角色或文件" aria-label="搜索"><div></div></aside><article></article></main><section hidden></section><footer></footer>`;
+    modal.innerHTML = `<header><strong>同步</strong><button class="connection"></button><button class="guide" aria-label="首次使用指南" title="首次使用指南">?</button><span></span><button class="check" aria-label="检查更新" title="检查更新"><i class="fa-solid fa-rotate"></i> 检查更新</button><button class="preferences" aria-label="同步偏好"><i class="fa-solid fa-gear"></i></button><button class="exit" aria-label="关闭">×</button></header><nav></nav><small role="status"></small><main><aside><input type="search" placeholder="搜索角色或文件" aria-label="搜索"><div></div></aside><article></article></main><section hidden></section><footer></footer>`;
     const $ = (q) => modal.querySelector(q),
         notice = (t) => ($('small').textContent = t);
     const deviceBody = el('div'),
@@ -78,6 +89,10 @@ export function dashboard({ api, context, peer, refresh }) {
             : '';
     };
     let cursor,
+        guided = false,
+        ready = false,
+        modern = false,
+        personError = '',
         canPreview = false,
         canCompare = false,
         bothUpdated = false,
@@ -92,6 +107,7 @@ export function dashboard({ api, context, peer, refresh }) {
             !!document.querySelector('#stop_but:not([style*="display: none"])')?.offsetWidth;
         const result = await api('watch4', { tab, active: active(), busy, cursor });
         if (!result?.changes) return;
+        await syncPeople(result.changes);
         const presetFiles = result.changes.filter((rel) => rel.toLowerCase().endsWith('.json'));
         let failed = 0;
         for (const rel of presetFiles) {
@@ -104,7 +120,7 @@ export function dashboard({ api, context, peer, refresh }) {
         if (failed) globalThis.toastr?.warning('预设已保存，有 ' + failed + ' 项需刷新网页后显示。');
         else if (presetFiles.length)
             globalThis.toastr?.success('已更新 ' + presetFiles.length + ' 项预设，当前选择保持不变');
-        if (result.changes.some((x) => x.endsWith('.png')) && !busy && !active() && !ctx.groupId) {
+        if (result.changes.some((x) => x.startsWith('characters/')) && !busy && !active() && !ctx.groupId) {
             try {
                 await ctx.getCharacters?.();
             } catch {
@@ -118,7 +134,7 @@ export function dashboard({ api, context, peer, refresh }) {
         return monitor;
     }
 
-    const label = (status) => ($('.connection').textContent = key ? other + ' · ' + status + ' ⌄' : '配对设备 ﹀');
+    const label = (status) => ($('.connection').textContent = key ? other + ' · ' + status : '配对设备');
     const error = (e) => notice(e.message || String(e));
     function panel(title, body) {
         const d = el('dialog', '', 'lc4 lc-sub'),
@@ -129,7 +145,7 @@ export function dashboard({ api, context, peer, refresh }) {
             btn('×', () => d.close()),
         );
         d.append(head, body);
-        modal.append(d);
+        (modal.open ? modal : document.body).append(d);
         d.onclose = () => d.remove();
         d.showModal();
         return d;
@@ -193,12 +209,25 @@ export function dashboard({ api, context, peer, refresh }) {
                 body = el('div', '', 'guide-body'),
                 foot = el('footer');
             const tabs = el('div', '', 'guide-tabs');
-            ['设备配对', '同步聊天'].forEach((name, i) => {
-                const button = btn(name, () => page(i));
-                button.setAttribute('aria-pressed', String(i === n));
-                tabs.append(button);
-            });
+            pages
+                .map((p) => p.tab)
+                .forEach((name, i) => {
+                    const button = btn(name, () => page(i));
+                    button.setAttribute('aria-pressed', String(i === n));
+                    tabs.append(button);
+                });
             body.append(el('h2', info.title));
+            if (!n)
+                body.append(
+                    el(
+                        'p',
+                        version
+                            ? ready
+                                ? '✓ 本机同步服务已就绪'
+                                : '本机同步服务已启用，可更新至 4.4'
+                            : '未连接到本机同步服务。请检查配置、插件文件和启动日志。',
+                    ),
+                );
             const list = el('ol');
             for (const [heading, desc] of info.steps) {
                 const row = el('li');
@@ -209,24 +238,19 @@ export function dashboard({ api, context, peer, refresh }) {
             const faq = el('details');
             faq.append(el('summary', info.faq[0]), el('p', info.faq[1]));
             body.append(faq);
-            if (!version) {
-                const issue = el('details');
-                issue.append(
-                    el('summary', '同步服务没有启动？'),
-                    el(
-                        'p',
-                        '把扩展中的 plugins/lan-chat 复制到酒馆根目录的 plugins 文件夹，在 config.yaml 中启用 enableServerPlugins: true，再重启酒馆。',
-                    ),
-                );
-                body.append(issue);
-            }
+            if (!n) commands(body);
             foot.append(
-                btn(n ? '返回配对' : '查看续聊', () => page(1 - n)),
+                btn(n === 2 ? '返回配对' : '下一步', () => page(n === 2 ? 1 : n + 1)),
                 btn(
-                    n && key ? '同步偏好' : '设备管理',
-                    () => {
+                    !version ? '重新检查' : n === 2 && key ? '同步偏好' : '设备管理',
+                    async () => {
+                        if (!version) {
+                            await refresh();
+                            page(version ? (key ? 2 : 1) : 0);
+                            return;
+                        }
                         d.close();
-                        if (n && key) settings();
+                        if (n === 2 && key) settings();
                         else manage();
                     },
                     'primary',
@@ -234,12 +258,13 @@ export function dashboard({ api, context, peer, refresh }) {
             );
             box.replaceChildren(tabs, body, foot);
         }
-        page(key ? 1 : 0);
+        page(!version ? 0 : key ? 2 : 1);
     }
 
     function changed(info) {
         if (info) {
             version = info.version || 0;
+            ready = !!info.features44;
             hasRefresh = !!info.resources42;
             if (cursor === undefined) cursor = info.revision;
         }
@@ -255,21 +280,22 @@ export function dashboard({ api, context, peer, refresh }) {
             legacy = false;
             seq++;
             token++;
-            launch.textContent = '⇄　同步';
+            caption.textContent = '同步';
             label('待检查');
             if (modal.open) render();
             if (id && (modal.open || mode !== 'manual')) check(false);
         }
         if (info?.error) notice(info.error);
-        if (!key && !modal.querySelector('.lc-sub') && !localStorage.getItem('lan4.guide') && modal.open) {
-            localStorage.setItem('lan4.guide', '1');
+        if ((!key || !version) && !modal.querySelector('.lc-sub') && modal.open && !guided) {
+            guided = true;
+
             help();
         }
     }
     function open() {
         modal.showModal();
         render();
-        if (!key) refresh();
+        if (!key || !version) refresh();
         else check(false);
     }
     $('.connection').onclick = manage;
@@ -281,7 +307,7 @@ export function dashboard({ api, context, peer, refresh }) {
     groups.forEach((title, i) =>
         $('nav').append(
             btn(title, () => {
-                group = i;
+                group = [0, 1, 5, 2, 3, 4][i];
                 filter = 'all';
                 $('aside').scrollTop = 0;
                 current = '';
@@ -360,8 +386,13 @@ export function dashboard({ api, context, peer, refresh }) {
             if (version !== 4) throw Error('旧版');
             await watch();
             if (target !== key) return;
-            const { local, other: remote } = await api('catalog4', { peer: key });
+            const { local, other: remote } = await api('catalog4', { peer: key, features44: true });
             if (run !== seq) return;
+            modern = !!(local.features44 && remote.features44);
+            personError =
+                local.peopleError ||
+                remote.peopleError ||
+                (!modern ? '用户设定需要两端升级至 4.4 并重启酒馆。' : '');
             canCompare = !!local.details43;
             bothUpdated = canCompare && remote.details43;
             canPicture = local.picture431 && remote.picture431;
@@ -430,7 +461,7 @@ export function dashboard({ api, context, peer, refresh }) {
             picked.clear();
             const skipped = rows.filter((r) => r.blocked).length;
             const count = rows.filter((r) => !r.same && !r.blocked).length;
-            launch.textContent = '⇄　同步' + (mode !== 'manual' && count ? '  • ' + count : '');
+            caption.textContent = '同步' + (mode !== 'manual' && count ? '  • ' + count : '');
             notice(
                 (received ? '已自动接收 ' + received + ' 条存档 · ' : '') +
                     (!rows.length
@@ -479,6 +510,75 @@ export function dashboard({ api, context, peer, refresh }) {
             if (run !== seq && key) check(false);
         }
     }
+    const displayName = (r) =>
+        r.id === 'personas'
+            ? (r.a || r.b).name
+            : r.path
+                  .split('/')
+                  .pop()
+                  .replace(/\.(png|json)$/i, '');
+    const subtitle = (r) =>
+        r.id === 'personas'
+            ? [(r.a || r.b).title, r.path.slice(9, -4)].filter(Boolean).join(' · ')
+            : {
+                  characters: '角色卡',
+                  worlds: '世界书',
+                  presets: '对话预设',
+                  'presets-other': '预设',
+                  themes: '主题',
+                  prompts: '提示词',
+                  quickreplies: '快速回复',
+                  groups: '群聊',
+              }[r.id] || '资源';
+    let matched;
+    function matchPerson(a, r, n) {
+        const side = r.a ? 'b' : 'a',
+            select = el('select');
+        select.setAttribute('aria-label', '手动匹配');
+        select.add(new Option('手动匹配' + (side === 'a' ? '本机' : other) + '人设 · 默认按头像文件名', ''));
+        for (const row of rows.filter((row) => row.id === 'personas' && row[side] && !row.blocked)) {
+            const x = row[side];
+            select.add(new Option([x.name, x.title, x.path.slice(9)].filter(Boolean).join(' · '), x.path));
+        }
+        if (matched?.r === r) select.value = matched.item.path;
+        select.onchange = () => {
+            const item = rows.find((v) => v.id === 'personas' && v.path === select.value)?.[side];
+            matched = item ? { r, item } : null;
+            current = r.path;
+            render();
+        };
+        a.append(select);
+        if (matched?.r === r) {
+            r = { ...r, [side]: matched.item, same: false };
+        }
+        return r;
+    }
+    async function syncPeople(changes) {
+        const people = changes.filter((rel) => rel.startsWith('personas/'));
+        if (!people.length) return;
+        try {
+            const power = context().powerUserSettings;
+            const mod = await import('/scripts/personas.js');
+            for (const rel of people) {
+                const name = rel.slice(9),
+                    { name: label, ...meta } = await api('personLocal44', { rel });
+                power.personas[name] = label;
+                power.persona_descriptions[name] = { ...power.persona_descriptions[name], ...meta };
+                if (mod.user_avatar === name) {
+                    power.persona_description = meta.description;
+                    for (const k of ['position', 'depth', 'role', 'lorebook'])
+                        power['persona_description_' + k] = meta[k];
+                    if (context().name1 !== label)
+                        (await import('/script.js')).setUserName(label, { toastPersonaNameChange: false });
+                    mod.setPersonaDescription();
+                }
+            }
+            await mod.getUserAvatars(true);
+        } catch {
+            globalThis.toastr?.warning('人设已保存，请刷新网页查看。');
+        }
+    }
+
     function render() {
         thumbs.clear();
         const n = ++token;
@@ -486,7 +586,7 @@ export function dashboard({ api, context, peer, refresh }) {
         $('main').hidden = group === 4;
         $('section').hidden = !$('main').hidden;
         $('footer').replaceChildren();
-        [...$('nav').children].forEach((x, i) => x.classList.toggle('chosen', i === group));
+        [...$('nav').children].forEach((x, i) => x.classList.toggle('chosen', [0, 1, 5, 2, 3, 4][i] === group));
         if (group === 4 && version !== 4) {
             $('section').textContent = '本机酒馆服务升级到 4.1 后可查看同步历史。';
             return;
@@ -553,19 +653,27 @@ export function dashboard({ api, context, peer, refresh }) {
             (r) =>
                 kind(r.id) === group &&
                 (filter === 'all' || bucket(r) === filter) &&
-                r.path.toLowerCase().includes($('aside input').value.toLowerCase()),
+                [r.path, r.a?.name, r.a?.title, r.b?.name, r.b?.title]
+                    .join(' ')
+                    .toLowerCase()
+                    .includes($('aside input').value.toLowerCase()),
         );
         const selected =
             filtered.find((r) => r.path === current) || filtered.find((r) => r.path === active()) || filtered[0];
         if (!selected) {
-            article.textContent = key ? '暂无匹配内容' : '打开顶部设备菜单开始配对，或点 ? 查看教程。';
+            article.textContent =
+                group === 5 && personError
+                    ? personError
+                    : key
+                      ? '暂无匹配内容'
+                      : '打开顶部设备菜单开始配对，或点 ? 查看教程。';
             list.textContent = article.textContent;
             return;
         }
         current = selected.path;
         for (const r of filtered) {
             const line = el('div', '', 'row' + (r === selected ? ' selected' : ''));
-            if (group && !r.same && !r.blocked && r.b) {
+            if (group && group !== 5 && !r.same && !r.blocked && r.b) {
                 const cb = el('input');
                 cb.type = 'checkbox';
                 cb.checked = picked.has(r);
@@ -581,11 +689,11 @@ export function dashboard({ api, context, peer, refresh }) {
                 modal.classList.add('detail');
                 render();
             });
-            if (group === 0 || group === 1) avatar(b, r);
+            if (group === 0 || group === 1 || group === 5) avatar(b, r);
             const body = el('div');
             body.append(
-                el('b', group ? r.path.split('/').pop() : r.path.split('/')[1]),
-                el('small', group ? r.path.split('/')[0] : r.path.split('/').pop().slice(0, -6)),
+                el('b', group ? displayName(r) : r.path.split('/')[1]),
+                el('small', group ? subtitle(r) : r.path.split('/').pop().slice(0, -6)),
                 el('small', status(r)),
             );
             b.append(body);
@@ -608,9 +716,10 @@ export function dashboard({ api, context, peer, refresh }) {
                     : r.diff || '内容不同';
     }
     function avatar(parent, r, side) {
-        const cardTab = r.path.startsWith('characters/');
+        const person = r.id === 'personas';
+        const cardTab = person || r.path.startsWith('characters/');
         const rel = cardTab ? r.path : 'characters/' + r.path.split('/')[1] + '.png';
-        if (!/^characters\/[^/]+\.png$/i.test(rel)) return;
+        if (!/^(characters|personas)\/[^/]+\.png$/i.test(rel)) return;
         const item = cardTab ? r : rows.find((x) => x.path === rel);
         const name = rel.split('/')[1];
         // Explicit side previews always show the original, even for placeholders.
@@ -620,30 +729,40 @@ export function dashboard({ api, context, peer, refresh }) {
         img.loading = 'lazy';
         img.title = remote ? other + ' · ' + name : '本机 · ' + name;
         img.onerror = () => img.replaceWith(el('span', name.slice(0, 1), 'monogram'));
-        if (parent.classList.contains('hero'))
-            img.onload = () => parent.style.setProperty('--portrait', 'url(' + JSON.stringify(img.src) + ')');
         parent.append(img);
         if (remote) {
             if (!canPreview || !item?.b?.hash) {
                 img.onerror();
                 return;
             }
-            thumbs.show(img, { peer: key, rel, hash: item.b.hash });
+            thumbs.show(img, { peer: key, rel: item.b.path || rel, hash: person ? item.b.art : item.b.hash });
         } else {
             const localUrl =
-                '/thumbnail?type=avatar&file=' + encodeURIComponent(name) + '&v=' + (item?.a?.hash || '');
+                '/thumbnail?type=' +
+                (person ? 'persona' : 'avatar') +
+                '&file=' +
+                encodeURIComponent(person && item.a ? item.a.path.slice(9) : name) +
+                '&v=' +
+                (item?.a?.hash || '');
             if (!side && canCompare && canPreview && item?.a?.hash && item.b?.hash && !item.same) {
                 img.addEventListener('load', () => {
                     if (img.src.startsWith('data:')) img.alt = img.title = other + '卡面 · ' + name;
                 });
-                thumbs.show(img, { peer: key, rel, hash: item.b.hash, localHash: item.a.hash, localUrl });
+                thumbs.show(img, {
+                    peer: key,
+                    rel: item.b.path || rel,
+                    hash: person ? item.b.art : item.b.hash,
+                    localRel: item.a.path || rel,
+                    localHash: person ? item.a.art : item.a.hash,
+                    localUrl,
+                });
             } else img.src = localUrl;
         }
     }
 
     function batch() {
         $('footer .batch')?.remove();
-        if ($('footer .lc-merge')) return;
+
         if (picked.size)
             $('footer').prepend(
                 btn(
@@ -674,11 +793,13 @@ export function dashboard({ api, context, peer, refresh }) {
             chat = !group;
         a.append(btn('‹ 返回列表', () => modal.classList.remove('detail'), 'return'));
         const hero = el('div', '', 'hero');
-        if (chat || group === 1) avatar(hero, r);
+        const person = group === 5;
+        if (person && !r.blocked) r = matchPerson(a, r, n);
+        if (chat || group === 1 || person) avatar(hero, r);
         const title = el('div');
         title.append(
-            el('h2', chat ? r.path.split('/')[1] : r.path.split('/').pop()),
-            el('small', chat ? r.path.split('/').pop().slice(0, -6) : r.path.split('/')[0]),
+            el('h2', chat ? r.path.split('/')[1] : displayName(r)),
+            el('small', chat ? r.path.split('/').pop().slice(0, -6) : subtitle(r)),
         );
         hero.append(title);
         a.append(hero);
@@ -689,7 +810,12 @@ export function dashboard({ api, context, peer, refresh }) {
         const size = (x) => (!x ? '暂无' : chat ? x.count + ' 条' : Math.ceil(x.size / 1024) + ' KB');
         const stats = el('div', '', 'stats');
         stats.append(el('div', '本机 · ' + size(r.a)), el('div', other + ' · ' + size(r.b)));
-        if (group === 1 && /^characters\/[^/]+\.png$/i.test(r.path)) {
+        if (person || (group === 1 && /^characters\/[^/]+\.png$/i.test(r.path))) {
+            if (person)
+                for (const [i, item] of [r.a, r.b].entries())
+                    if (item)
+                        stats.children[i].textContent =
+                            (i ? other : '本机') + ' · ' + item.name + ' ' + (item.title || '');
             if (r.a) avatar(stats.children[0], r, 'a');
             if (r.b) avatar(stats.children[1], r, 'b');
             stats.classList.add('card-stats');
@@ -727,7 +853,7 @@ export function dashboard({ api, context, peer, refresh }) {
                 stats.firstChild.after(el('span', state === 'ahead' ? '←' : '→', 'direction'));
             const sub = $('.selected small:last-child');
             if (sub) sub.textContent = status(r);
-            a.append(el('h3', status(r)));
+            title.append(el('b', r.same ? '已同步' : status(r)));
             for (const [name, lines] of [
                 ['本机', data.left],
                 [other, data.right],
@@ -741,26 +867,63 @@ export function dashboard({ api, context, peer, refresh }) {
                     a.append(bubble);
                 }
             }
-        } else a.append(el('h3', status(r)));
-        if ((group === 1 || group === 2) && r.a && r.b && !r.same) {
-            if (!bothUpdated) a.append(el('small', '查看差异和局部同步需两端更新同步服务至 4.3 并重启酒馆。'));
-            else
-                comparePanel({
+        } else if (
+            person ||
+            ((group === 1 || group === 2 || r.id.startsWith('presets')) && (modern || (r.a && r.b && !r.same)))
+        ) {
+            const preset = r.id.startsWith('presets');
+            if (bothUpdated && (!preset || modern)) {
+                const one = !person && (!r.a || !r.b);
+                const full =
+                    person || r.same || one
+                        ? []
+                        : [
+                              btn('整份覆盖到' + other, () => act(r, 'push').catch(error)),
+                              btn('整份覆盖到本机', () => act(r, 'pull').catch(error)),
+                          ];
+                if (one)
+                    foot.append(
+                        btn(
+                            r.a ? '发送到' + other : '导入到本机',
+                            () => act(r, r.a ? 'push' : 'pull').catch(error),
+                            'primary',
+                        ),
+                    );
+                if (!stats.classList.contains('card-stats')) full.unshift(stats);
+                await comparePanel({
+                    one,
+                    person,
+                    modern,
                     canPicture,
                     a,
                     foot,
                     other,
-                    request: args(r),
-                    batch,
+                    rows,
+                    full,
+                    request: person ? { peer: key, rel: r.path, a: r.a, b: r.b } : args(r),
                     api,
                     valid: () => n === token && modal.open,
+                    related: (book, direction) => {
+                        if (direction) return move(book, { ...args(book), mode: direction, confirm: true });
+                        group = 2;
+                        current = book.path;
+                        filter = 'all';
+                        picked.clear();
+                        $('aside input').value = '';
+                        render();
+                    },
                     done: async (result) => {
                         picked.delete(r);
                         await check(false);
                         notice(result.message + ' · ' + result.rel);
                     },
                 });
-        }
+                if (n === token) batch();
+                return;
+            }
+            a.append(el('small', '请两端升级同步服务至 4.4 并重启酒馆，启用差异预览。'));
+            if (person) return;
+        } else title.append(el('b', r.same ? '已同步' : status(r)));
         foot.append(el('small', '覆盖前自动备份'));
         const action = (text, m, primary = false) => {
             const plan = companion(rows, r, m);

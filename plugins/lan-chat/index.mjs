@@ -289,7 +289,7 @@ let revision = 0;
 const presetPath = /^(OpenAI Settings|TextGen Settings|KoboldAI Settings|NovelAI Settings)\/[^/]+\.json$/i;
 const cardPath = /^characters\/[^/]+\.png$/i;
 function changedResource(rel) {
-    if (!presetPath.test(rel) && !cardPath.test(rel)) return;
+    if (!presetPath.test(rel) && !cardPath.test(rel) && !personaPath.test(rel)) return;
     changes.set(rel, ++revision);
 }
 function changesSince(cursor) {
@@ -380,7 +380,7 @@ function checkEntry(key, value) {
 async function readResource(rel, hash) {
     requireValue(
         typeof rel === 'string' &&
-            (cardPath.test(rel) || worldPath.test(rel)) &&
+            (cardPath.test(rel) || worldPath.test(rel) || presetPath.test(rel)) &&
             typeof hash === 'string' &&
             hash.length === 64,
         '请选择角色卡或世界书',
@@ -409,6 +409,8 @@ async function readResource(rel, hash) {
         const image = artwork(file, true);
         art = digest(image);
         artSize = image.length;
+    } else if (presetPath.test(rel)) {
+        for (const [key, value] of Object.entries(root)) if (safeKey(key)) fields[key] = value;
     } else {
         requireValue(plain(root.entries), '仅支持酒馆标准世界书');
         for (const [key, value] of Object.entries(root.entries)) {
@@ -513,12 +515,35 @@ async function mergeResource(rel, hash, patch, image) {
     );
     const { root, bytes, codec } = await readResource(rel, hash);
     for (const [key, value] of Object.entries(patch)) {
-        if (!codec) {
+        if (presetPath.test(rel)) {
+            requireValue(safeKey(key), '预设字段无效');
+            root[key] = value;
+        } else if (!codec) {
             checkEntry(key, value);
             root.entries[key] = value;
         } else {
             const data = root.data ?? root;
-            if (key.startsWith('ext.')) {
+            if (key.startsWith('book:')) {
+                const uid = key.slice(5);
+                requireValue(
+                    validUid(uid) &&
+                        plain(value) &&
+                        String(value.id) === uid &&
+                        !Object.hasOwn(patch, 'character_book'),
+                    '内嵌条目编号无效',
+                );
+                data.character_book ??= { entries: [] };
+                const entries = data.character_book.entries;
+                requireValue(
+                    Array.isArray(entries) &&
+                        entries.every((e) => validUid(String(e.id))) &&
+                        new Set(entries.map((e) => String(e.id))).size === entries.length,
+                    '内嵌条目编号不唯一',
+                );
+                const i = entries.findIndex((e) => String(e.id) === uid);
+                if (i < 0) entries.push(value);
+                else entries[i] = value;
+            } else if (key.startsWith('ext.')) {
                 const prop = key.slice(4);
                 requireValue(safeKey(prop), '扩展字段无效');
                 data.extensions ??= {};
@@ -555,9 +580,9 @@ async function mergeResource(rel, hash, patch, image) {
 }
 async function compareResource(peer, b) {
     const { rel, mine, theirs, keys, mode } = b;
-    const local = (await readResource(rel, mine)).view;
+    const local = b.op === 'details43' && mine === null ? { fields: {} } : (await readResource(rel, mine)).view;
     if (b.op === 'details43') {
-        const remote = await call(peer, { op: 'fields43', rel, hash: theirs });
+        const remote = theirs === null ? { fields: {} } : await call(peer, { op: 'fields43', rel, hash: theirs });
         requireValue(plain(remote.fields), '请更新对方同步服务');
         return { left: local, right: remote };
     }
@@ -571,6 +596,12 @@ async function compareResource(peer, b) {
     const source = mode === 'push' ? local : await call(peer, { op: 'fields43', rel, hash: theirs });
     const patch = Object.create(null);
     for (const key of keys) {
+        if (cardPath.test(rel) && typeof key === 'string' && key.startsWith('book:')) {
+            const found = source.fields.character_book?.entries?.filter((e) => String(e.id) === key.slice(5));
+            requireValue(found?.length === 1, '内嵌条目无法匹配');
+            patch[key] = found[0];
+            continue;
+        }
         requireValue(typeof key === 'string' && Object.hasOwn(source.fields, key), '所选内容已变化');
         patch[key] = source.fields[key];
     }
@@ -581,6 +612,222 @@ async function compareResource(peer, b) {
     }
     return mergeResource(rel, mine, patch);
 }
+const personaPath = /^personas\/[^/\\:\0]+\.png$/i;
+const personKeys = ['name', 'title', 'description', 'position', 'depth', 'role', 'lorebook'];
+const emptyPerson = { name: '', title: '', description: '', position: 0, depth: 2, role: 0, lorebook: '' };
+function personFile(rel) {
+    requireValue(typeof rel === 'string' && personaPath.test(rel), '请选择 PNG 用户头像');
+    const name = rel.slice(9);
+    const folder = path.join(dirs.root, 'User Avatars'),
+        file = path.join(folder, name);
+    requireValue(
+        fs.lstatSync(folder).isDirectory() && !/^(con|nul|prn|aux|com\d|lpt\d)\./i.test(name),
+        '头像目录或文件名无效',
+    );
+    if (fs.existsSync(file)) requireValue(fs.lstatSync(file).isFile(), '不支持链接头像');
+    return file;
+}
+function readPeople() {
+    const file = path.join(dirs.root, 'settings.json');
+    requireValue(fs.lstatSync(file).isFile(), '设置文件不可用');
+    const bytes = fs.readFileSync(file),
+        data = JSON.parse(bytes.toString('utf8')),
+        power = data.power_user;
+    requireValue(plain(power) && plain(power.personas) && plain(power.persona_descriptions), '用户设定未初始化');
+    return { file, bytes, data, power };
+}
+function personState(rel, power) {
+    const name = rel.slice(9),
+        file = personFile(rel);
+    if (!Object.hasOwn(power.personas, name)) return null;
+    const meta = power.persona_descriptions[name] ?? {};
+    const fields = { ...emptyPerson, name: power.personas[name] };
+    for (const k of personKeys.slice(1)) fields[k] = meta[k] ?? emptyPerson[k];
+    const stat = fs.statSync(file);
+    requireValue(stat.size > 0 && stat.size <= FILE_LIMIT, '用户头像超过 8 MiB 或为空');
+    const key = [stat.size, stat.ctimeMs, stat.mtimeMs, stat.ino].join('/');
+    if (cache.get(rel)?.key !== key) cache.set(rel, { key, art: fileHash(file) });
+    const art = cache.get(rel).art;
+    return { fields, art, hash: digest(JSON.stringify([fields, art])), size: stat.size, mtime: stat.mtimeMs };
+}
+function listPeople() {
+    const items = [];
+    if (!fs.existsSync(path.join(dirs.root, 'settings.json'))) return items;
+    const { power } = readPeople();
+    for (const [name, label] of Object.entries(power.personas)) {
+        const rel = 'personas/' + name;
+        const row = {
+            id: 'personas',
+            path: rel,
+            name: label,
+            title: power.persona_descriptions[name]?.title || '',
+        };
+        try {
+            const { fields, ...meta } = personState(rel, power);
+            items.push({ ...row, ...meta });
+        } catch {
+            items.push({ ...row, blocked: true });
+        }
+    }
+    return items;
+}
+function getPerson(rel, hash, picture = false) {
+    const p = personState(rel, readPeople().power);
+    requireValue(p && p.hash === hash, '用户设定已变化，请重新检查');
+    if (picture) {
+        const image = fs.readFileSync(personFile(rel));
+        requireValue(digest(image) === p.art, '头像已变化');
+        p.png = image.toString('base64');
+    }
+    return p;
+}
+function atomicReplace(file, bytes) {
+    const tmp = file + '.' + randomUUID() + '.tmp';
+    fs.writeFileSync(tmp, bytes, { flag: 'wx', mode: 0o600 });
+    try {
+        fs.renameSync(tmp, file);
+    } finally {
+        if (fs.existsSync(tmp)) fs.unlinkSync(tmp);
+    }
+}
+function savePerson({ rel, expected, patch, png, copy }, missing = null) {
+    const settings = readPeople(),
+        { power } = settings;
+    requireValue(
+        plain(patch) &&
+            Object.keys(patch).every((k) => personKeys.includes(k) && typeof patch[k] === typeof emptyPerson[k]) &&
+            (png || Object.keys(patch).length),
+        '人设字段无效',
+    );
+    if (copy) {
+        rel = 'personas/' + randomUUID() + '.png';
+        expected = null;
+    }
+    const file = personFile(rel),
+        name = rel.slice(9),
+        old = personState(rel, power);
+    requireValue((old?.hash ?? null) === expected, '目标人设已变化，请重新检查');
+    requireValue(
+        old ||
+            (!fs.existsSync(file) &&
+                !Object.hasOwn(power.persona_descriptions, name) &&
+                png &&
+                patch.name?.trim()),
+        '新建人设需要名称和头像，重名文件请另存',
+    );
+    const previous = old ? fs.readFileSync(file) : null;
+    const image = png ? Buffer.from(png, 'base64') : previous;
+    requireValue(
+        image.length <= FILE_LIMIT &&
+            image.length >= 33 &&
+            image.subarray(0, 8).toString('hex') === '89504e470d0a1a0a' &&
+            image.readUInt32BE(16) * image.readUInt32BE(20) <= 12000000,
+        '需要有效的 PNG 头像，最大 8 MiB、1200 万像素',
+    );
+    const id = randomUUID();
+    const previousMeta = power.persona_descriptions[name] ?? {};
+    const absent = personKeys.slice(1).filter((k) => !Object.hasOwn(previousMeta, k));
+    const { name: label, ...meta } = { ...(old ? { name: old.fields.name } : emptyPerson), ...patch };
+    requireValue(label.trim(), '用户名称不能为空');
+    power.personas[name] = label;
+    power.persona_descriptions[name] = { ...previousMeta, ...meta };
+    if (missing) for (const k of missing) if (personKeys.includes(k)) delete power.persona_descriptions[name][k];
+    if (png) {
+        const verifyFile = path.join(dirs.root, '.lan-check-' + randomUUID() + '.tmp');
+        fs.writeFileSync(verifyFile, image, { mode: 0o600, flag: 'wx' });
+        try {
+            artwork(verifyFile);
+        } finally {
+            fs.unlinkSync(verifyFile);
+        }
+    }
+    if (old) {
+        fs.mkdirSync(dirs.backups, { recursive: true });
+        fs.writeFileSync(
+            path.join(dirs.backups, 'sync-' + id + '.bak'),
+            JSON.stringify({ patch: old.fields, missing: absent, png: previous.toString('base64') }),
+            { flag: 'wx', mode: 0o600 },
+        );
+    }
+    const next = Buffer.from(JSON.stringify(settings.data, null, 4));
+    requireValue(
+        settings.bytes.equals(fs.readFileSync(settings.file)) &&
+            (old ? fileHash(file) === old.art : !fs.existsSync(file)),
+        '设置正在更新，请重新检查',
+    );
+    if (png) atomicReplace(file, image);
+    try {
+        requireValue(settings.bytes.equals(fs.readFileSync(settings.file)), '设置正在更新，请重试');
+        if (Object.keys(patch).length) atomicReplace(settings.file, next);
+    } catch (e) {
+        if (png) {
+            if (previous) atomicReplace(file, previous);
+            else fs.unlinkSync(file);
+        }
+        throw e;
+    }
+    cache.delete(rel);
+    const after = personState(rel, power).hash;
+    try {
+        record({
+            id,
+            rel,
+            action: missing ? '恢复用户设定' : '同步用户设定',
+            time: Date.now(),
+            before: expected,
+            after,
+        });
+    } catch {
+        return { rel, message: '人设已保存，但历史记录写入失败' };
+    }
+    return { rel, message: '已保存用户设定' };
+}
+function restorePerson(item) {
+    const { patch, png, missing } = JSON.parse(
+        fs.readFileSync(path.join(dirs.backups, 'sync-' + item.id + '.bak'), 'utf8'),
+    );
+    return savePerson({ rel: item.rel, expected: item.after, patch, png }, missing ?? []);
+}
+async function personAction(peer, b) {
+    const { a, b: remote, mode, keys, picture, copy } = b;
+    const read = (item, other, image = false) =>
+        !item
+            ? { fields: {} }
+            : other
+              ? call(currentPeer(peer), { op: 'getPerson44', rel: item.path, hash: item.hash, picture: image })
+              : getPerson(item.path, item.hash, image);
+    if (b.op === 'personDetails44') return { left: await read(a, false), right: await read(remote, true) };
+    requireValue(b.confirm === true && ['push', 'pull'].includes(mode) && Array.isArray(keys), '请确认同步方向');
+    const push = mode === 'push',
+        target = push ? remote : a,
+        source = push ? a : remote;
+    requireValue(source, '来源人设不存在');
+    const data = await read(source, !push, picture);
+    const patch = {};
+    for (const k of keys) {
+        requireValue(personKeys.includes(k), '不支持的字段');
+        patch[k] = data.fields[k];
+    }
+    const spec = {
+        rel: target?.path ?? source.path,
+        expected: target?.hash ?? null,
+        copy: !!copy,
+        patch,
+        png: picture ? data.png : undefined,
+    };
+    return push ? call(currentPeer(peer), { ...spec, op: 'savePerson44' }) : savePerson(spec);
+}
+function portraitFile(rel, hash) {
+    if (personaPath.test(rel)) {
+        const file = personFile(rel);
+        requireValue(hash && fileHash(file) === hash, '头像已变化');
+        return file;
+    }
+    requireValue(cardPath.test(rel), '请选择卡面');
+    sourceInfo(rel, hash);
+    return allowedFile(rel);
+}
+
 const defaults = new Map();
 let defaultPixels;
 function pixels(image) {
@@ -588,15 +835,22 @@ function pixels(image) {
     return width + 'x' + height + ':' + digest(data);
 }
 async function isDefault(rel, hash) {
-    requireValue(cardPath.test(rel) && typeof hash === 'string' && hash.length === 64, '请选择角色卡');
-    sourceInfo(rel, hash);
+    requireValue(
+        (cardPath.test(rel) || personaPath.test(rel)) && typeof hash === 'string' && hash.length === 64,
+        '请选择角色卡',
+    );
+    portraitFile(rel, hash);
     if (defaults.has(hash)) return defaults.get(hash);
     const { Jimp } = await import(pathToFileURL(path.resolve('src/jimp.js')).href);
-    defaultPixels ??= pixels(await Jimp.read(artwork(path.resolve('public/img/ai4.png'))));
-    const bytes = artwork(allowedFile(rel));
+    defaultPixels ??= new Map();
+    const ref = personaPath.test(rel) ? 'user-default.png' : 'ai4.png';
+    if (!defaultPixels.has(ref))
+        defaultPixels.set(ref, pixels(await Jimp.read(artwork(path.resolve('public/img', ref)))));
+    const fp = defaultPixels.get(ref);
+    const bytes = artwork(portraitFile(rel, hash));
     const dims = bytes.readUInt32BE(16) + 'x' + bytes.readUInt32BE(20) + ':';
-    const match = defaultPixels.startsWith(dims) && pixels(await Jimp.read(bytes)) === defaultPixels;
-    sourceInfo(rel, hash);
+    const match = fp.startsWith(dims) && pixels(await Jimp.read(bytes)) === fp;
+    portraitFile(rel, hash);
     if (defaults.size >= 4096) defaults.delete(defaults.keys().next().value);
     defaults.set(hash, match);
     return match;
@@ -606,17 +860,20 @@ let thumbnailQueue = Promise.resolve();
 const thumbnails = new Map();
 async function thumbnail(rel, hash) {
     requireValue(
-        typeof rel === 'string' && cardPath.test(rel) && typeof hash === 'string' && hash.length === 64,
+        typeof rel === 'string' &&
+            (cardPath.test(rel) || personaPath.test(rel)) &&
+            typeof hash === 'string' &&
+            hash.length === 64,
         '无效的角色卡',
     );
-    sourceInfo(rel, hash);
+    portraitFile(rel, hash);
     if (thumbnails.has(hash)) return thumbnails.get(hash);
     const { Jimp, JimpMime } = await import(pathToFileURL(path.join(process.cwd(), 'src', 'jimp.js')).href);
-    const image = await Jimp.read(artwork(allowedFile(rel)));
+    const image = await Jimp.read(artwork(portraitFile(rel, hash)));
     image.scaleToFit({ w: 240, h: 320 });
     const bytes = await image.getBuffer(JimpMime.jpeg, { quality: 82, jpegColorSpace: 'ycbcr' });
     requireValue(bytes.length <= 256 * 1024, '缩略图太大');
-    sourceInfo(rel, hash);
+    portraitFile(rel, hash);
     const result = { jpeg: bytes.toString('base64') };
     if (thumbnails.size >= 64) thumbnails.delete(thumbnails.keys().next().value);
     thumbnails.set(hash, result);
@@ -690,7 +947,7 @@ function parseChat(buf) {
     return lines;
 }
 const cache = new Map();
-function catalog() {
+function catalog(includePeople = false) {
     const result = [];
     if (cache.size > 20000) cache.clear();
     for (const [id, cat] of Object.entries(scanContent(dirs.root))) {
@@ -705,7 +962,24 @@ function catalog() {
             }
         }
     }
-    return { version: 4, resources42: true, details43: true, picture431: true, chunkSize: BLOCK, items: result };
+    let peopleError;
+    if (includePeople) {
+        try {
+            result.push(...listPeople());
+        } catch {
+            peopleError = '用户设定暂不可用';
+        }
+    }
+    return {
+        version: 4,
+        features44: true,
+        peopleError,
+        resources42: true,
+        details43: true,
+        picture431: true,
+        chunkSize: BLOCK,
+        items: result,
+    };
 }
 function snapshot(rel, expected) {
     const buf = readBytes(rel);
@@ -1207,7 +1481,9 @@ async function remote(req, res) {
                     console.warn('[同步] 未能保存来访设备的新地址，保留原记录');
                 }
             }
-            if (b.op === 'catalog4') result = catalog();
+            if (b.op === 'catalog4') result = catalog(b.features44 === true);
+            else if (b.op === 'getPerson44') result = getPerson(b.rel, b.hash, b.picture);
+            else if (b.op === 'savePerson44') result = savePerson(b);
             else if (b.op === 'readArt431') result = picturePart(b);
             else if (b.op === 'writeArt431') result = await receivePicture(peer, b, b.part, b.patch);
             else if (b.op === 'fields43') result = (await readResource(b.rel, b.hash)).view;
@@ -1502,6 +1778,7 @@ export function init(router) {
             switch (b.op) {
                 case 'status':
                     result = {
+                        features44: true,
                         resources42: true,
                         details43: true,
                         picture431: true,
@@ -1569,10 +1846,17 @@ export function init(router) {
                     result = watch(b);
                     break;
                 case 'catalog4': {
-                    const other = await call(peer, { op: 'catalog4' });
-                    result = { local: catalog(), other };
+                    const other = await call(peer, { op: 'catalog4', features44: b.features44 === true });
+                    result = { local: catalog(!!other.features44 && b.features44 === true), other };
                     break;
                 }
+                case 'personLocal44':
+                    result = personState(b.rel, readPeople().power)?.fields;
+                    break;
+                case 'personDetails44':
+                case 'personSave44':
+                    result = await personAction(currentPeer(peer), b);
+                    break;
                 case 'preset42':
                     result = localPreset(b.rel);
                     break;
@@ -1583,14 +1867,14 @@ export function init(router) {
                     break;
                 case 'thumbnail42': {
                     if (b.localHash) {
-                        const task = thumbnailQueue.then(() => isDefault(b.rel, b.localHash));
+                        const task = thumbnailQueue.then(() => isDefault(b.localRel ?? b.rel, b.localHash));
                         thumbnailQueue = task.catch(() => {});
                         if (!(await task)) {
                             result = { local: true };
                             break;
                         }
                     }
-                    requireValue(cardPath.test(b.rel), '请选择角色 PNG');
+                    requireValue(cardPath.test(b.rel) || personaPath.test(b.rel), '请选择 PNG 头像');
                     const { jpeg } = await call(currentPeer(peer), { op: 'thumb42', rel: b.rel, hash: b.hash });
                     requireValue(
                         typeof jpeg === 'string' && jpeg.startsWith('/9j/') && jpeg.length <= 350000,
@@ -1614,7 +1898,7 @@ export function init(router) {
                 case 'restore4': {
                     const item = history().find((x) => x.id === b.id);
                     requireValue(item?.before && b.confirm === true, '没有可恢复的备份');
-                    result = restoreBackup(item);
+                    result = personaPath.test(item.rel) ? restorePerson(item) : restoreBackup(item);
                     break;
                 }
                 case 'remote':

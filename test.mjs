@@ -327,6 +327,117 @@ if (process.argv[2]) {
                 );
             }
         }
+        {
+            const setup = (dir, file, title) => {
+                const folder = path.join(dir, 'User Avatars');
+                fs.mkdirSync(folder, { recursive: true });
+                fs.writeFileSync(path.join(folder, file), png);
+                const power_user = {
+                    personas: { [file]: '同名' },
+                    persona_descriptions: {
+                        [file]: {
+                            title,
+                            description: title,
+                            position: 4,
+                            depth: 7,
+                            role: 1,
+                            lorebook: 'Example',
+                            connections: [{ id: title, type: 'character' }],
+                        },
+                    },
+                    default_persona: file,
+                };
+                fs.writeFileSync(
+                    path.join(dir, 'settings.json'),
+                    JSON.stringify({ power_user, unrelated: '保留设置' }),
+                );
+            };
+            setup(rootA, 'a.png', '电脑');
+            setup(rootB, 'b.png', '手机');
+            const people = async () => {
+                const res = await a('catalog4', { peer, features44: true });
+                return [res.local, res.other].map((t) => t.items.filter((x) => x.id === 'personas'));
+            };
+            const [[local], [remote]] = await people();
+            assert.equal(local.name, remote.name);
+            assert.notEqual(local.path, remote.path);
+            assert.equal(local.title, '电脑');
+            const spec = { peer, a: local, b: remote, mode: 'pull', keys: ['description'], confirm: true };
+            const detail = await a('personDetails44', spec);
+            assert.equal(detail.right.fields.lorebook, 'Example');
+            assert.equal(detail.right.fields.connections, undefined);
+            assert.ok((await a('personSave44', { ...spec, keys: ['connections'] })).error);
+            assert.ok((await a('personSave44', { ...spec, confirm: false })).error);
+            assert.equal((await a('personSave44', spec)).rel, local.path);
+            const readPower = (dir) => JSON.parse(fs.readFileSync(path.join(dir, 'settings.json'), 'utf8'));
+            const saved = readPower(rootA);
+            assert.equal(saved.unrelated, '保留设置');
+            assert.equal(saved.power_user.default_persona, 'a.png');
+            const meta = saved.power_user.persona_descriptions['a.png'];
+            assert.equal(meta.description, '手机');
+            assert.equal(meta.title, '电脑');
+            assert.equal(meta.connections[0].id, '电脑');
+            assert.ok((await a('personSave44', spec)).error);
+            const log = (await a('history4'))[0];
+            assert.equal((await a('restore4', { id: log.id, confirm: true })).rel, local.path);
+            assert.equal(readPower(rootA).power_user.persona_descriptions['a.png'].description, '电脑');
+            const clone = await a('personSave44', {
+                ...spec,
+                keys: ['name', 'title', 'description', 'lorebook'],
+                picture: true,
+                copy: true,
+            });
+            assert.notEqual(clone.rel, local.path);
+            assert.equal((await people())[0].length, 2);
+            assert.equal(
+                readPower(rootA).power_user.persona_descriptions[clone.rel.slice(9)].connections,
+                undefined,
+            );
+            assert.equal((await a('personSave44', { ...spec, mode: 'push', keys: ['title'] })).rel, remote.path);
+            assert.equal(readPower(rootB).power_user.persona_descriptions['b.png'].title, '电脑');
+            assert.equal((await a('personLocal44', { rel: local.path })).title, '电脑');
+            assert.ok((await a('personLocal44', { rel: '../settings.json' })).error);
+            const settings = await inspect(preset);
+            const presetCompare = await a('details43', settings);
+            assert.equal(presetCompare.right.fields.temperature, 0.4);
+            if (process.env.ST_TEST_ROOT) {
+                const codec = await import(
+                    pathToFileURL(path.join(process.env.ST_TEST_ROOT, 'src/character-card-parser.js')).href
+                );
+                const rel = 'characters/Book.png';
+                for (const [dir, value] of [
+                    [rootA, '电脑'],
+                    [rootB, '手机'],
+                ]) {
+                    const image = codec.write(
+                        png,
+                        JSON.stringify({
+                            data: {
+                                name: 'book',
+                                character_book: {
+                                    name: 'book',
+                                    entries: [
+                                        { id: 0, content: value },
+                                        { id: 1, content: value },
+                                    ],
+                                },
+                            },
+                        }),
+                    );
+                    fs.writeFileSync(path.join(dir, rel), image);
+                }
+                const req = await inspect(rel);
+                assert.equal((await a('merge43', { ...req, keys: ['book:1'] })).rel, rel);
+                const entries = JSON.parse(codec.read(fs.readFileSync(path.join(rootA, rel)))).data.character_book
+                    .entries;
+                assert.equal(entries[0].content, '电脑');
+                assert.equal(entries[1].content, '手机');
+            }
+            console.log(
+                'PASS 4.4 persona isolation, manual matching, copy, push/pull, stale checks, rollback, presets and embedded books',
+            );
+        }
+
         const huge = 'worlds/test.json';
         fs.mkdirSync(path.join(rootB, 'worlds'), { recursive: true });
         fs.writeFileSync(

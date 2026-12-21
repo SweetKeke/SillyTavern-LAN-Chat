@@ -491,16 +491,6 @@ dialog.lc4 {
     border: 1px solid #eee5e9;
     background: linear-gradient(105deg, #faf6f7, #eee5eb);
 }
-.lc4 .hero::before {
-    content: '';
-    position: absolute;
-    inset: -12px -4px -12px 20%;
-    background: var(--portrait, none) center 32% / cover;
-    filter: saturate(0.55);
-    opacity: 0.42;
-    mask-image: linear-gradient(90deg, transparent 10%, black);
-    z-index: -1;
-}
 .lc4 .hero :is(img, .monogram) {
     width: 68px;
     height: 68px;
@@ -1016,5 +1006,192 @@ dialog.lc4.lc-sub.lc-guide[open] {
     .lc4 .lc-pair {
         grid-template-columns: minmax(0, 1fr);
         margin-left: -30px;
+    }
+}
+.lc4 .hero {
+    background: #faf5f6;
+    min-height: 84px;
+    padding: 12px 16px;
+}
+.lc4 .hero > div {
+    flex: 1;
+    min-width: 0;
+}
+.lc4 .hero h2 {
+    font-size: 1.2em;
+    overflow-wrap: anywhere;
+}
+.lc4 .hero b {
+    display: block;
+    margin-top: 5px;
+    font-size: 14px;
+    color: #855d73;
+}
+.lc4 :is(.lc-chips, .lc-options, .lc-tools) {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 7px;
+}
+.lc4 .lc-chips:not(:empty) {
+    margin-top: 8px;
+}
+.lc4 .lc-chips button {
+    padding: 3px 9px;
+    max-width: 100%;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    overflow: hidden;
+    background: #efe2e8;
+    border-radius: 9px;
+    color: #744f62;
+    font-size: 13px;
+}
+.lc4 .lc-options:empty {
+    display: none;
+}
+.lc4 .lc-options label {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+}
+.lc4 .lc-options input {
+    width: 18px;
+    height: 18px;
+    accent-color: #976c82;
+}
+.lc4 .lc-tools input[type='search'] {
+    width: 0;
+    min-width: 80px;
+    flex: 1;
+    min-height: 36px;
+    background: #faf7f9;
+    border: 1px solid var(--hair);
+    border-radius: 10px;
+    padding: 7px 10px;
+    font-size: 14px;
+}
+.lc4 .lc-tools button,
+.lc4 .lc-more button,
+.lc4 .lc-options button,
+.lc-guide .guide-body button {
+    font-size: 14px;
+    border: 1px solid var(--hair);
+    padding: 7px 12px;
+    border-radius: 10px;
+}
+.lc4 .lc-more {
+    margin-top: 15px;
+    border-top: 1px solid var(--hair);
+    padding: 14px 0;
+    color: #735b69;
+    font-size: 14px;
+}
+.lc4 .lc-more summary {
+    cursor: pointer;
+    margin: 6px 0;
+}
+.lc4 .lc-more button {
+    margin: 6px 8px 8px 0;
+}
+.lc4 .lc-more pre,
+.lc4 .guide-body textarea {
+    white-space: pre-wrap;
+    overflow: auto;
+    max-height: 260px;
+    overflow-wrap: anywhere;
+    background: #faf6f8;
+    color: #57474f;
+    font: 13px/1.7 monospace;
+    border-radius: 10px;
+    padding: 12px;
+}
+.lc4 article > select,
+.lc4 .guide-body :is(textarea, select) {
+    width: 100%;
+    margin: 8px 0 12px;
+    padding: 9px;
+    color: #543c49;
+    border: 1px solid var(--hair);
+    background: #fffcfd;
+    border-radius: 10px;
+}
+.lc4 .lc-field summary small {
+    display: inline-block;
+}
+.lc4 .lc-field details details {
+    margin-top: 10px;
+    border-top: 1px solid var(--hair);
+    padding-top: 10px;
+}
+.lc4 .lc-field:focus-within {
+    border-color: #ad8799;
+}
+.lc4 .lc-field label {
+    cursor: pointer;
+}
+.lc4 .lc-field .lc-pair small {
+    display: block;
+    margin-left: 0;
+}
+.lc4 .lc-compare small {
+    white-space: normal;
+}
+.lc4 .lc-compare [hidden] {
+    display: none !important;
+}
+.lc4 .lc-fields details {
+    min-width: 0;
+}
+.lc4 .lc-compare .lc-direction button:disabled {
+    opacity: 0.45;
+}
+.lc4 .lc-more > details {
+    margin-top: 14px;
+}
+.lc4 .card-stats > div {
+    min-width: 0;
+    overflow-wrap: anywhere;
+}
+@media (max-width: 760px) {
+    .lc4 > nav {
+        display: grid;
+        grid-template-columns: repeat(3, 1fr);
+        gap: 0 6px;
+        padding: 2px 10px 0;
+    }
+    .lc4 > nav button {
+        min-height: 32px;
+        font-size: 13px;
+        padding: 4px 2px;
+    }
+    .lc4 .lc-chips button {
+        font-size: 12px;
+    }
+    .lc4 .hero {
+        padding: 10px;
+        gap: 10px;
+    }
+    .lc-guide .guide-tabs button {
+        font-size: 12px;
+        white-space: nowrap;
+    }
+    .lc4 .card-stats img {
+        height: 98px;
+    }
+}
+
+@media (max-width: 760px) {
+    dialog.lc4[open] > nav {
+        display: grid;
+        overflow: visible;
+        grid-template-columns: repeat(3, minmax(0, 1fr));
+        gap: 2px 6px;
+    }
+    dialog.lc4 > footer:has(.lc-merge) small {
+        flex-basis: auto;
+    }
+    dialog.lc4 .lc-compare {
+        gap: 10px;
     }
 }

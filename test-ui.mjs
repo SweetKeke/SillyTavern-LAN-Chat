@@ -1,12 +1,14 @@
 import { JSDOM } from 'jsdom';
 import assert from 'node:assert/strict';
-const { window: w } = new JSDOM('<div id="extensions_settings"></div>', { url: 'http://localhost' });
+const { window: w } = new JSDOM('<div id="extensions_settings"></div><div id="extensionsMenu"></div>', {
+    url: 'http://localhost',
+});
 Object.assign(globalThis, {
     document: w.document,
     localStorage: w.localStorage,
     Option: w.Option,
     CustomEvent: w.CustomEvent,
-    jQuery: (f) => f(),
+    jQuery: (f) => (typeof f === 'function' ? f() : { on() {} }),
     SillyTavern: { getContext: () => ({ getRequestHeaders: () => ({}) }) },
 });
 w.HTMLDialogElement.prototype.showModal = function () {
@@ -262,7 +264,7 @@ console.log('PASS local portrait preferred on both devices, comparison and missi
     q('nav button:nth-child(2)').click();
     await tick();
     assert(q('.hero img').src.endsWith('/9j/actual'));
-    q('article > button.primary').click();
+    assert(!q('article > button.primary'));
     await tick();
     assert.equal(document.querySelectorAll('.lc-field').length, 2);
     assert(q('.lc-field:last-child input').disabled);
@@ -298,7 +300,7 @@ console.log('PASS local portrait preferred on both devices, comparison and missi
     };
     q('.check').click();
     await tick();
-    q('article > button.primary').click();
+    assert(!q('article > button.primary'));
     await tick();
     assert(!q('#lc-picture431').checked);
     q('#lc-picture431').click();
@@ -311,4 +313,73 @@ console.log('PASS local portrait preferred on both devices, comparison and missi
     assert.equal(sent.mode, 'push');
     assert.deepEqual(sent.keys, []);
     console.log('PASS artwork-only difference, opt in and switch direction');
+}
+{
+    assert(q('#extensionsMenu .lc-launch'));
+    assert(!q('#extensions_settings .lc-launch'));
+    assert(q('#extensions_settings .inline-drawer-header'));
+    assert(!q('.connection').textContent.includes('⌄'));
+    assert.equal(q('.lc4 header strong').textContent, '同步');
+    const p1 = { id: 'personas', path: 'personas/pc.png', hash: 'a', name: '同名', title: '成年版', art: 'p1' },
+        p2 = { ...p1, path: 'personas/phone.png', hash: 'b', title: '校园版', art: 'p2' };
+    const book = { id: 'worlds', path: 'worlds/学校.json', size: 31, hash: 'abc' };
+    const calls = [];
+    const fields = (v) => ({
+        name: v.name,
+        title: v.title,
+        lorebook: '学校',
+        description: v.title,
+        role: 1,
+        position: 0,
+        depth: 3,
+    });
+    globalThis.fetch = async (_, req) => {
+        const x = JSON.parse(req.body);
+        const caps = {
+            features44: true,
+            resources42: true,
+            details43: true,
+            picture431: true,
+            chunkSize: 5242880,
+        };
+        if (x.op === 'catalog4')
+            return Response.json({ local: { ...caps, items: [p1] }, other: { ...caps, items: [p2, book] } });
+        if (x.op === 'personDetails44')
+            return Response.json({
+                left: x.a ? { fields: fields(x.a), art: x.a.art } : { fields: {} },
+                right: x.b ? { fields: fields(x.b), art: x.b.art } : { fields: {} },
+            });
+        if (x.op === 'thumbnail42') return Response.json({ jpeg: '/9j/b' });
+        if (['step41', 'personSave44'].includes(x.op)) {
+            calls.push(x);
+            return Response.json({ rel: x.rel, offset: x.size, size: x.size, message: '已保存' });
+        }
+        return Response.json({});
+    };
+    q('.check').click();
+    await tick();
+    q('nav button:nth-child(3)').click();
+    await tick();
+    assert.equal(document.querySelectorAll('.row').length, 2);
+    assert(q('aside').textContent.includes('成年版'));
+    assert(q('aside').textContent.includes('校园版'));
+    const match = q('article select');
+    match.value = p2.path;
+    match.onchange();
+    await tick();
+    assert.equal(q('.lc-direction button').disabled, false);
+    assert(q('.lc-fields').textContent.includes('副标题'));
+    q('.lc-chips button').click();
+    q('.lc-options input').click();
+    assert(q('#lc-picture431').checked);
+    q('.lc-options label:last-child input').click();
+    q('footer .lc-merge').click();
+    await tick();
+    assert.deepEqual(
+        calls.map((v) => v.op),
+        ['step41', 'personSave44'],
+    );
+    assert.equal(calls[1].copy, true);
+    assert(calls[1].keys.includes('lorebook'));
+    console.log('PASS wand, native drawer, same-name personas, manual mapping, separate copy and companion book');
 }

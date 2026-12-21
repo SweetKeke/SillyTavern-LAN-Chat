@@ -1,4 +1,4 @@
-import { dashboard } from './dashboard.mjs?v=4.3.1';
+import { dashboard } from './dashboard.mjs?v=4.4.0';
 import { disclosure, menuButton } from './native-ui.mjs';
 
 jQuery(() => {
@@ -89,6 +89,7 @@ jQuery(() => {
         select.onchange = () => {
             selected = select.value;
             localStorage.setItem('tp-peer', selected);
+            renderDevices();
             changed();
         };
         row.append('当前设备', select);
@@ -97,7 +98,7 @@ jQuery(() => {
         const more = disclosure(deviceBody, '配对新的设备');
         pairing(more.content);
 
-        action(deviceBody, '改备注', async () => {
+        action(deviceBody, notes[peer()?.id] ? '修改备注' : '添加备注', async () => {
             const current = peer();
             if (!current) throw Error('先选一台设备');
             const name = prompt('给这台设备起个名字（留空则清除）', nameOf(current));
@@ -197,7 +198,7 @@ export function promptAfterUpdate() {
         refreshPrompt = Popup.show
             .confirm(
                 '同步已更新',
-                '请刷新网页。首次使用 4.2 的远端缩略图和预设刷新时，两端需更新 plugins/lan-chat 并重启酒馆。',
+                '请刷新网页。使用 4.4 用户设定和新版差异对比时，两端需更新 plugins/lan-chat 并重启酒馆。',
                 {
                     okButton: '立即刷新',
                     cancelButton: '稍后刷新',

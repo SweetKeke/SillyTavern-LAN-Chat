@@ -1,26 +1,142 @@
+import { drawer, disclosure } from './native-ui.mjs';
+const el = (tag, text = '') => Object.assign(document.createElement(tag), { textContent: text });
+const source = 'SillyTavern-LAN-Chat/plugins/lan-chat/index.mjs';
+const windows = String.raw`$ErrorActionPreference='Stop'
+$src=@(Get-ChildItem -Path 'public/scripts/extensions/third-party/*/plugins/lan-chat/index.mjs','data/*/extensions/*/plugins/lan-chat/index.mjs' -File -ErrorAction SilentlyContinue)
+if ($src.Count -ne 1 -or !(Test-Path 'config.yaml') -or !(Test-Path 'server.js')) { throw '请在酒馆根目录运行，并确认只安装了一份同步扩展' }
+$cfg=Get-Content config.yaml -Raw -Encoding UTF8
+if ($cfg -notmatch '(?m)^enableServerPlugins:[ \t]*(true|false)\b') { throw '请手动检查 config.yaml 里的 enableServerPlugins' }
+$stamp=Get-Date -Format yyyyMMddHHmmss
+Copy-Item config.yaml "config.yaml.$stamp.bak"
+New-Item -ItemType Directory -Force plugins/lan-chat | Out-Null
+if (Test-Path plugins/lan-chat/index.mjs) { Copy-Item plugins/lan-chat/index.mjs "plugins/lan-chat/index.mjs.$stamp.bak" }
+Copy-Item -LiteralPath $src[0].FullName -Destination plugins/lan-chat/index.mjs -Force
+[IO.File]::WriteAllText((Resolve-Path config.yaml).Path,($cfg -replace '(?m)^enableServerPlugins:[ \t]*false\b','enableServerPlugins: true'),[Text.UTF8Encoding]::new($false))`;
+const mobile = String.raw`(
+set -e
+test -f server.js && test -f config.yaml || { echo '请先进入酒馆根目录'; exit 1; }
+shopt -s nullglob
+set -- public/scripts/extensions/third-party/*/plugins/lan-chat/index.mjs data/*/extensions/*/plugins/lan-chat/index.mjs
+[ "$#" = 1 ] && [ -f "$1" ] || { echo '请确认只有一份扩展，或手动复制'; exit 1; }
+grep -Eq '^enableServerPlugins:[[:space:]]*(true|false)\b' config.yaml || { echo '请手动检查 config.yaml'; exit 1; }
+stamp=$(date +%s)
+cp config.yaml "config.yaml.$stamp.bak"
+mkdir -p plugins/lan-chat
+if [ -f plugins/lan-chat/index.mjs ]; then cp plugins/lan-chat/index.mjs "plugins/lan-chat/index.mjs.$stamp.bak"; fi
+cp "$1" plugins/lan-chat/index.mjs
+sed -i -E 's/^enableServerPlugins:[[:space:]]*false\b/enableServerPlugins: true/' config.yaml
+echo '已完成，重启酒馆后刷新网页'
+)`;
 export const pages = [
     {
-        title: '连接手机和电脑',
+        tab: '部署',
+        title: '检查本机同步服务',
         steps: [
-            ['打开两边的酒馆', '让两台设备连到同一个家庭网络。电脑用网线也可以。'],
-            ['手机显示配对码', '打开「设备管理」，点「这台允许配对」，留在显示 6 位数字的页面。'],
-            ['电脑输入配对码', '点「发现设备」，选中手机，2 分钟内输入这 6 位数字。'],
+            [
+                '找到酒馆根目录',
+                '打开包含 server.js 和 config.yaml 的目录。电脑在这里打开 PowerShell，手机在 Termux 的 Bash 中进入该目录，例如 cd ~/SillyTavern。',
+            ],
+            [
+                '开启服务端插件',
+                '下方命令会备份配置和旧服务文件，开启 enableServerPlugins，并复制同步服务。只在信任已安装的服务端插件时开启。',
+            ],
+            ['重启并检查', '重启本机酒馆，刷新网页。另一台也要完成这一步。只更新界面时刷新网页即可。'],
         ],
         faq: [
-            '发现不到设备？',
-            '确认两边的酒馆都在运行。可以手动填写手机配对页显示的地址和端口。使用 VPN 时，请检查是否允许局域网直连。',
+            '手动设置',
+            '在 config.yaml 设置 enableServerPlugins: true，将扩展目录中的 ' +
+                source +
+                ' 复制为酒馆根目录的 plugins/lan-chat/index.mjs，再重启。',
         ],
     },
     {
-        title: '接着上次的进度',
+        tab: '配对',
+        title: '连接手机和电脑',
         steps: [
-            ['在接收端检查更新', '想在电脑上继续，就在电脑上检查。先看「仅手机」和「内容不同」。'],
-            ['核对存档再导入', '选中角色和存档，确认方向。双方都续写过时，选择「保留两份」。'],
-            ['打开聊天核对进度', '确认最后一条消息正确，就可以关闭另一台酒馆。'],
+            ['同一网络', '两边都运行酒馆，连同一台路由器。电脑可以用网线。'],
+            ['手机显示配对码', '打开设备管理，点「这台允许配对」。'],
+            ['电脑输入配对码', '点「发现设备」，选中手机，在两分钟内输入六位数字。'],
         ],
         faq: [
-            '每次更新都要重启吗？',
-            '只更新界面，刷新网页即可。服务端文件有变化时，才需要替换对应文件并重启那台酒馆。',
+            '开着 VPN 找不到设备？',
+            '在 FlClash 检查局域网是否直连，避免访客网络隔离。在设备管理中手动填写对方配对页面显示的地址和端口。',
+        ],
+    },
+    {
+        tab: '同步与恢复',
+        title: '接着上次的进度',
+        steps: [
+            ['检查差异', '两端保持在线。点检查更新，选择资源，点顶部差异标签定位。'],
+            ['确认方向', '箭头指向接收端。只勾选需要替换的项目，整份传输在「更多操作」中。若聊天分叉可保留两份。'],
+            ['恢复备份', '在接收端打开同步历史，找到覆盖记录并点恢复。文件再次变化后请先核对，避免覆盖新内容。'],
+        ],
+        faq: [
+            '用户设定同名怎么办？',
+            '按头像文件匹配，核对副标题和描述。也可以手动匹配，或选择另存为新人设。绑定世界书可单独传输。',
         ],
     },
 ];
+export function commands(body) {
+    const sel = el('select');
+    sel.setAttribute('aria-label', '选择部署环境');
+    sel.add(new Option('Windows · PowerShell', 'win'));
+    sel.add(new Option('Android · Termux', 'mobile'));
+    sel.value = /Android/i.test(navigator.userAgent) ? 'mobile' : 'win';
+    const code = el('textarea'),
+        copy = el('button', '复制命令');
+    code.readOnly = true;
+    code.rows = 4;
+    sel.onchange = () => {
+        code.value = sel.value === 'win' ? windows : mobile;
+        copy.textContent = '复制命令';
+    };
+    sel.onchange();
+    copy.onclick = async () => {
+        try {
+            await navigator.clipboard.writeText(code.value);
+            copy.textContent = '已复制';
+        } catch {
+            code.focus();
+            code.select();
+            copy.textContent = '已选中，请手动复制';
+        }
+    };
+    body.append(sel, code, copy);
+}
+export function mount(launch, help) {
+    const add = () => {
+        const menu = document.querySelector('#extensionsMenu');
+        if (!menu) return false;
+        menu.append(launch);
+        return true;
+    };
+    if (!add()) {
+        const observer = new MutationObserver(() => {
+            if (add()) observer.disconnect();
+        });
+        observer.observe(document.body, { childList: true, subtree: true });
+    }
+    const { content } = drawer(document.querySelector('#extensions_settings'), '同步');
+    content.append(
+        el('b', '4.4.0 · 本次更新'),
+        el('p', '主入口移到输入框旁的魔法棒。新增用户设定、关联世界书和预设对比，选中资源直接查看差异。'),
+    );
+    const history = disclosure(content, '历史更新记录').content;
+    history.append(
+        el('p', '4.3　角色卡与世界书局部同步、单独换图'),
+        el('p', '4.2　远端卡面预览和预设刷新'),
+        el('p', '4.1　大文件分块续传'),
+    );
+    const tutorial = el('button', '使用教程');
+    tutorial.type = 'button';
+    tutorial.className = 'menu_button';
+    tutorial.onclick = help;
+    content.append(tutorial);
+    const faq = disclosure(content, '常见问题与连接排查').content;
+    for (const p of pages) faq.append(el('b', p.faq[0]), el('p', p.faq[1]));
+    const link = el('a', 'GitHub 项目地址');
+    link.href = 'https://github.com/SweetKeke/SillyTavern-LAN-Chat';
+    link.target = '_blank';
+    link.rel = 'noopener noreferrer';
+    content.append(link);
+}

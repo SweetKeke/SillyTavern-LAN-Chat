@@ -70,7 +70,11 @@ export function portraits(api) {
                     id,
                     api('thumbnail42', req)
                         .then(({ jpeg, local }) => {
-                            if (local) return req.localUrl;
+                            if (local) {
+                                if (cache.size >= 72) cache.delete(cache.keys().next().value);
+                                cache.set(id, req.localUrl);
+                                return req.localUrl;
+                            }
                             if (!jpeg || jpeg.length > 350000 || !jpeg.startsWith('/9j/')) throw Error('预览无效');
                             const src = 'data:image/jpeg;base64,' + jpeg;
                             if (cache.size >= 72) cache.delete(cache.keys().next().value);
@@ -112,7 +116,7 @@ export function portraits(api) {
             queue.length = 0;
         },
         show(img, req) {
-            const id = JSON.stringify([req.peer, req.hash, req.localHash, req.rel]);
+            const id = JSON.stringify([req.peer, req.hash, req.localHash, req.rel, req.localRel]);
             if (cache.has(id)) {
                 img.src = cache.get(id);
                 return;
