@@ -62,7 +62,7 @@ const tick = () => new Promise((r) => setTimeout(r, 20)),
     q = (s) => document.querySelector(s);
 await tick();
 assert.equal(q('#extensions_settings .inline-drawer-content button').textContent, '使用教程');
-assert.match(q('.lc-log').textContent, /4.5.0/);
+assert.match(q('.lc-log').textContent, /4.6.0/);
 q('.lc-log button').click();
 q('.lc-launch').click();
 await tick();
@@ -431,6 +431,57 @@ console.log('PASS local portrait preferred on both devices, comparison and missi
     console.log('PASS wand, native drawer, same-name personas, manual mapping, separate copy and companion book');
 }
 {
+    {
+        const resources = ['presets', 'presets-other', 'themes', 'quickreplies'].map((id, i) => ({
+            id,
+            path: id + '/test' + i + '.json',
+            size: 12,
+            hash: 'abc',
+        }));
+        globalThis.fetch = async (_, req) =>
+            Response.json(
+                JSON.parse(req.body).op === 'catalog4'
+                    ? { local: { items: resources }, other: { items: [] } }
+                    : {},
+            );
+        q('.check').click();
+        await tick();
+        for (const [tab, n] of [
+            ['预设', 2],
+            ['美化', 1],
+            ['更多资源', 1],
+        ]) {
+            [...document.querySelectorAll('nav button')].find((b) => b.textContent === tab).click();
+            await tick();
+            assert.equal(document.querySelectorAll('aside .row').length, n);
+        }
+        console.log('PASS separate preset, theme and remaining categories');
+    }
+    const { watchUpdates } = await import('./public/scripts/extensions/third-party/lan-chat/index.js');
+    document.body.insertAdjacentHTML(
+        'beforeend',
+        '<div id="extensions-settings-button"><div class="drawer-toggle"></div></div>',
+    );
+    Object.defineProperty(document, 'visibilityState', { value: 'visible' });
+    for (const [type, current] of [
+        ['local', true],
+        ['global', false],
+        ['local', true],
+        ['local', false],
+    ]) {
+        let body;
+        globalThis.fetch = async (_, req) => {
+            body = JSON.parse(req.body);
+            return Response.json({ isUpToDate: current });
+        };
+        await watchUpdates(
+            () => ({ getRequestHeaders: () => ({}) }),
+            'http://localhost/scripts/extensions/third-party/Custom/public/scripts/extensions/third-party/lan-chat/index.js',
+            async () => ({ extensionTypes: { 'third-party/Custom': type } }),
+        );
+        assert.deepEqual(body, { extensionName: 'Custom', global: type === 'global' });
+        assert.equal(document.querySelectorAll('.lc-update-dot').length, current ? 0 : 2);
+    }
     const { promptAfterUpdate } = await import('./public/scripts/extensions/third-party/lan-chat/index.js');
     const messages = [];
     globalThis.SillyTavern = {
@@ -455,6 +506,7 @@ console.log('PASS local portrait preferred on both devices, comparison and missi
                 : Response.json({ state });
         };
         await Promise.all([promptAfterUpdate(), promptAfterUpdate()]);
+        assert(!q('.lc-update-dot'));
     }
     assert.equal(messages.length, 5);
     assert.equal(messages[0], '请刷新网页以应用更新。');

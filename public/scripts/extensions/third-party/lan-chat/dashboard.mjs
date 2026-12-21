@@ -1,12 +1,22 @@
-import { comparePanel } from './compare.mjs?v=4.5.0';
-import { installPreset, companion, portraits } from './assets.mjs?v=4.5.0';
-import { pages, commands, mount } from './guide.mjs?v=4.5.0';
-import { renderImports } from './sync.mjs?v=4.5.0';
+import { comparePanel } from './compare.mjs?v=4.6.0';
+import { installPreset, companion, portraits } from './assets.mjs?v=4.6.0';
+import { pages, commands, mount } from './guide.mjs?v=4.6.0';
+import { renderImports } from './sync.mjs?v=4.6.0';
 const el = (tag, text = '', cls = '') =>
     Object.assign(document.createElement(tag), { textContent: text, className: cls });
 const btn = (text, fn, cls = '') => Object.assign(el('button', text, cls), { type: 'button', onclick: fn });
-const groups = ['聊天进度', '角色卡', '用户设定', '世界书', '更多资源', '同步历史'];
-const kind = (id) => ({ chats: 0, characters: 1, personas: 5, worlds: 2 })[id] ?? 3;
+const groups = [
+    [0, '聊天进度'],
+    [1, '角色卡'],
+    [5, '用户设定'],
+    [2, '世界书'],
+    [6, '预设'],
+    [7, '美化'],
+    [3, '更多资源'],
+    [4, '同步历史'],
+];
+const kind = (id) =>
+    ({ chats: 0, characters: 1, personas: 5, worlds: 2, presets: 6, 'presets-other': 6, themes: 7 })[id] ?? 3;
 const tab = String(Math.random());
 export function dashboard({ api, context, peer, refresh }) {
     const launch = el('div', '', 'list-group-item flex-container flexGap5 lc-launch'),
@@ -304,10 +314,10 @@ export function dashboard({ api, context, peer, refresh }) {
     $('.exit').onclick = () => modal.close();
     $('.check').onclick = () => check(false);
     $('aside input').oninput = render;
-    groups.forEach((title, i) =>
+    groups.forEach(([id, title]) =>
         $('nav').append(
             btn(title, () => {
-                group = [0, 1, 5, 2, 3, 4][i];
+                group = id;
                 filter = 'all';
                 $('aside').scrollTop = 0;
                 current = '';
@@ -588,7 +598,19 @@ export function dashboard({ api, context, peer, refresh }) {
         $('main').hidden = group === 4;
         $('section').hidden = !$('main').hidden;
         $('footer').replaceChildren();
-        [...$('nav').children].forEach((x, i) => x.classList.toggle('chosen', [0, 1, 5, 2, 3, 4][i] === group));
+        const nav = $('nav');
+        [...nav.children].forEach((x, i) => {
+            const active = groups[i][0] === group;
+            const newlyActive = active && !x.classList.contains('chosen');
+            x.classList.toggle('chosen', active);
+            x.setAttribute('aria-pressed', String(active));
+            if (newlyActive && nav.clientWidth) {
+                const box = x.getBoundingClientRect(),
+                    frame = nav.getBoundingClientRect();
+                if (box.left < frame.left || box.right > frame.right)
+                    nav.scrollLeft += box.left - frame.left + (box.width - frame.width) / 2;
+            }
+        });
         if (group === 4 && version !== 4) {
             $('section').textContent = '本机酒馆服务升级到 4.1 后可查看同步历史。';
             return;

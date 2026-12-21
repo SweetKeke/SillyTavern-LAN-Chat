@@ -1154,17 +1154,6 @@ dialog.lc4.lc-sub.lc-guide[open] {
     overflow-wrap: anywhere;
 }
 @media (max-width: 760px) {
-    .lc4 > nav {
-        display: grid;
-        grid-template-columns: repeat(3, 1fr);
-        gap: 0 6px;
-        padding: 2px 10px 0;
-    }
-    .lc4 > nav button {
-        min-height: 32px;
-        font-size: 13px;
-        padding: 4px 2px;
-    }
     .lc4 .lc-chips button {
         font-size: 12px;
     }
@@ -1182,12 +1171,6 @@ dialog.lc4.lc-sub.lc-guide[open] {
 }
 
 @media (max-width: 760px) {
-    dialog.lc4[open] > nav {
-        display: grid;
-        overflow: visible;
-        grid-template-columns: repeat(3, minmax(0, 1fr));
-        gap: 2px 6px;
-    }
     dialog.lc4 > footer:has(.lc-merge) small {
         flex-basis: auto;
     }
@@ -1331,4 +1314,64 @@ dialog.lc4.lc-log {
     .lc4 .lc-pick {
         font-size: 12px;
     }
+}
+dialog.lc4[open] > nav {
+    display: flex;
+    flex-flow: row nowrap;
+    flex: 0 0 auto;
+    min-width: 0;
+    overflow-x: auto;
+    overflow-y: hidden;
+    overscroll-behavior-x: contain;
+    scrollbar-width: none;
+    justify-content: flex-start;
+}
+dialog.lc4[open] > nav::-webkit-scrollbar {
+    display: none;
+}
+dialog.lc4[open] > nav > button {
+    flex: none;
+    width: auto;
+    white-space: nowrap;
+    min-height: 40px;
+}
+@media (max-width: 760px) {
+    dialog.lc4[open] > nav {
+        gap: 8px;
+        padding: 0 12px;
+    }
+    dialog.lc4[open] > nav > button {
+        padding: 8px 10px;
+        font-size: 14px;
+        min-height: 44px;
+    }
+}
+#extensions-settings-button > .drawer-toggle:has(.lc-update-dot) {
+    position: relative;
+}
+.lc-update-dot {
+    display: inline-block;
+    width: 8px;
+    height: 8px;
+    border-radius: 50%;
+    background: #da485c;
+    margin-left: 7px;
+    vertical-align: middle;
+    pointer-events: none;
+}
+#extensions-settings-button > .drawer-toggle > .lc-update-dot {
+    position: absolute;
+    right: 1px;
+    top: 3px;
+    z-index: 2;
+    box-shadow: 0 0 0 1px #fff9;
+}
+.lc-update-tip {
+    display: block;
+    margin: 8px 0;
+    color: inherit;
+    font-size: 0.9em;
+}
+.lc-update-tip[hidden] {
+    display: none;
 }

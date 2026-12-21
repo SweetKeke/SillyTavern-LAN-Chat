@@ -122,12 +122,13 @@ export function mount(launch, help) {
         });
         observer.observe(document.body, { childList: true, subtree: true });
     }
-    const { content } = drawer(document.querySelector('#extensions_settings'), '同步');
+    const { content, title } = drawer(document.querySelector('#extensions_settings'), '同步');
+    title.classList.add('lc-extension-title');
     const tutorial = el('button', '使用教程');
     tutorial.type = 'button';
     tutorial.className = 'menu_button lc-tutorial';
     tutorial.onclick = help;
-    const log = el('button', '更新日志 · 4.5.0');
+    const log = el('button', '更新日志 · 4.6.0');
     log.type = 'button';
     log.className = 'menu_button lc-tutorial';
     function showLog() {
@@ -136,16 +137,10 @@ export function mount(launch, help) {
         const close = el('button', '知道了');
         close.onclick = () => d.close();
         d.onclose = () => d.remove();
-        d.append(el('strong', '同步 · 4.5.0'));
+        d.append(el('strong', '同步 · 4.6.0'));
         for (const [title, ...lines] of [
-            ['新增', '聊天可双向发送、导入，遇到同名聊天可另存或覆盖。'],
-            [
-                '优化',
-                '直接选图保存卡面或头像，其他设定单独同步。',
-                '世界书按条目展示触发策略、位置、深度、顺序和概率。',
-                '使用教程移至扩展设置顶部。',
-            ],
-            ['修复', '空正则不再误报修改，单侧脚本只展示有内容的一端。'],
+            ['新增', '预设和美化各有独立分页。同步扩展有新版本时，扩展图标和同步标题旁会出现小红点。'],
+            ['优化', '手机顶部标签改为单行，左右滑动查看更多分类。'],
         ]) {
             const list = el('ul');
             for (const line of lines) list.append(el('li', line));
@@ -156,12 +151,15 @@ export function mount(launch, help) {
         d.showModal();
     }
     log.onclick = showLog;
-    content.append(tutorial, log);
+    const tip = el('span', '同步有新版本，请在「管理扩展程序」中更新。');
+    tip.className = 'lc-update-tip';
+    tip.hidden = true;
+    content.append(tutorial, tip, log);
     try {
         const key = 'lan-chat:release';
-        if (localStorage.getItem(key) !== '4.5.0') {
+        if (localStorage.getItem(key) !== '4.6.0') {
             showLog();
-            localStorage.setItem(key, '4.5.0');
+            localStorage.setItem(key, '4.6.0');
         }
     } catch {}
     const faq = disclosure(content, '常见问题与连接排查').content;

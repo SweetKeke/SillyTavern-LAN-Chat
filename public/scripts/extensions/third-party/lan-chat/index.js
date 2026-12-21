@@ -1,4 +1,4 @@
-import { dashboard } from './dashboard.mjs?v=4.5.0';
+import { dashboard } from './dashboard.mjs?v=4.6.0';
 import { disclosure, menuButton } from './native-ui.mjs';
 
 jQuery(() => {
@@ -188,6 +188,7 @@ jQuery(() => {
         }
     }
     refresh().then(checkOnLoad);
+    watchUpdates(context);
 });
 const bootstrap =
     '当前运行的同步服务还不支持自动更新。请在「扩展设置 → 同步 → 使用教程 → 部署」按步骤安装新版服务并重启酒馆。';
@@ -229,6 +230,7 @@ async function checkOnLoad(info) {
 }
 let refreshPrompt;
 export function promptAfterUpdate() {
+    clearBadge();
     if (refreshPrompt) return refreshPrompt;
     refreshPrompt = (async () => {
         const { Popup, POPUP_RESULT } = SillyTavern.getContext();
@@ -243,4 +245,63 @@ export function promptAfterUpdate() {
         .catch((e) => console.error('同步更新提示显示失败', e))
         .finally(() => (refreshPrompt = null));
     return refreshPrompt;
+}
+let clearBadge = () => {};
+export function watchUpdates(context, url = import.meta.url, load = () => import('/scripts/extensions.js')) {
+    const folder = new URL(url).pathname.split('/scripts/extensions/third-party/')[1]?.split('/')[0];
+    if (!folder || new URL(url).protocol === 'file:') return;
+    const name = decodeURIComponent(folder);
+    const head = document.querySelector('.lc-extension-title'),
+        toggle = document.querySelector('#extensions-settings-button > .drawer-toggle'),
+        tip = document.querySelector('.lc-update-tip');
+    if (!head) return;
+    function show(available) {
+        for (const parent of [head, toggle]) {
+            if (!parent) continue;
+            parent.querySelector(':scope > .lc-update-dot')?.remove();
+            if (!available) continue;
+            const dot = document.createElement('span');
+            dot.className = 'lc-update-dot';
+            dot.setAttribute('role', 'img');
+            dot.setAttribute('aria-label', '同步扩展有新版本');
+            parent.append(dot);
+        }
+        if (tip) tip.hidden = !available;
+    }
+    let pending = false,
+        next = 0,
+        updated = false;
+    clearBadge = () => {
+        updated = true;
+        show(false);
+    };
+    async function check() {
+        if (updated || pending || document.visibilityState === 'hidden' || Date.now() < next) return;
+        pending = true;
+        next = Date.now() + 300000;
+        try {
+            const { extensionTypes } = await load();
+            const type = extensionTypes?.['third-party/' + name] ?? extensionTypes?.[name];
+            if (!['local', 'global'].includes(type)) return;
+            const response = await fetch('/api/extensions/version', {
+                method: 'POST',
+                headers: context().getRequestHeaders(),
+                body: JSON.stringify({ extensionName: name, global: type === 'global' }),
+                signal: AbortSignal.timeout(20000),
+            });
+            if (!response.ok) return;
+            const data = await response.json();
+            if (updated || typeof data.isUpToDate !== 'boolean') return;
+            show(data.isUpToDate === false);
+            next = Date.now() + 3600000;
+        } catch {
+            /* A failed version check does not establish update availability. */
+        } finally {
+            pending = false;
+        }
+    }
+    toggle?.addEventListener('click', check);
+    document.addEventListener('visibilitychange', check);
+    setInterval(check, 3600000);
+    return check();
 }
