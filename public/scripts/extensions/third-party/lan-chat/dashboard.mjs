@@ -1,7 +1,7 @@
-import { comparePanel } from './compare.mjs?v=4.3.0';
-import { installPreset, companion, portraits } from './assets.mjs?v=4.3.0';
-import { pages } from './guide.mjs?v=4.3.0';
-import { renderImports } from './sync.mjs?v=4.3.0';
+import { comparePanel } from './compare.mjs?v=4.3.1';
+import { installPreset, companion, portraits } from './assets.mjs?v=4.3.1';
+import { pages } from './guide.mjs?v=4.3.1';
+import { renderImports } from './sync.mjs?v=4.3.1';
 const el = (tag, text = '', cls = '') =>
     Object.assign(document.createElement(tag), { textContent: text, className: cls });
 const btn = (text, fn, cls = '') => Object.assign(el('button', text, cls), { type: 'button', onclick: fn });
@@ -81,6 +81,7 @@ export function dashboard({ api, context, peer, refresh }) {
         canPreview = false,
         canCompare = false,
         bothUpdated = false,
+        canPicture = false,
         hasRefresh = false,
         monitor;
     const thumbs = portraits(api);
@@ -363,6 +364,7 @@ export function dashboard({ api, context, peer, refresh }) {
             if (run !== seq) return;
             canCompare = !!local.details43;
             bothUpdated = canCompare && remote.details43;
+            canPicture = local.picture431 && remote.picture431;
             canPreview = !!(local.resources42 && remote.resources42);
             compatible = local.chunkSize === 5242880 && remote.chunkSize === 5242880;
             if (!Array.isArray(local.items) || !Array.isArray(remote.items))
@@ -744,6 +746,7 @@ export function dashboard({ api, context, peer, refresh }) {
             if (!bothUpdated) a.append(el('small', '查看差异和局部同步需两端更新同步服务至 4.3 并重启酒馆。'));
             else
                 comparePanel({
+                    canPicture,
                     a,
                     foot,
                     other,

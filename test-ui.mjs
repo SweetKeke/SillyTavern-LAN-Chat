@@ -280,4 +280,35 @@ console.log('PASS local portrait preferred on both devices, comparison and missi
     assert.deepEqual(sent.keys, ['first_mes']);
     assert.equal(sent.mode, 'push');
     console.log('PASS compare changed fields only, escaped text, direction reset and selected keys');
+    globalThis.fetch = async (_, req) => {
+        const x = JSON.parse(req.body);
+        const caps = { resources42: true, details43: true, picture431: true };
+        if (x.op === 'catalog4')
+            return Response.json({
+                local: { ...caps, items: [localCard] },
+                other: { ...caps, items: [remoteCard] },
+            });
+        if (x.op === 'details43')
+            return Response.json({
+                left: { fields: { name: 'A' }, art: 'a' },
+                right: { fields: { name: 'A' }, art: 'b' },
+            });
+        if (x.op === 'picture431') sent = x;
+        return Response.json({});
+    };
+    q('.check').click();
+    await tick();
+    q('article > button.primary').click();
+    await tick();
+    assert(!q('#lc-picture431').checked);
+    q('#lc-picture431').click();
+    q('.lc-direction button:last-child').click();
+    assert(!q('#lc-picture431').checked);
+    q('#lc-picture431').click();
+    q('footer .primary').click();
+    await tick();
+    assert.equal(sent.op, 'picture431');
+    assert.equal(sent.mode, 'push');
+    assert.deepEqual(sent.keys, []);
+    console.log('PASS artwork-only difference, opt in and switch direction');
 }

@@ -282,6 +282,46 @@ if (process.argv[2]) {
                 const log = (await a('history4')).find((x) => x.rel === rel);
                 await a('restore4', { id: log.id, confirm: true });
                 assert.deepEqual(fs.readFileSync(file), localPng);
+                const photo = { ...(await inspect(rel)), keys: [] };
+                assert.ok((await a('picture431', { ...photo, confirm: false })).error);
+                const swapped = await a('picture431', photo);
+                assert.equal(swapped.rel, rel, swapped.error);
+                assert.equal(codec.read(fs.readFileSync(file)), codec.read(localPng));
+                assert.equal((await a('details43', await inspect(rel))).left.art, beforeCard.right.art);
+                assert.ok((await a('picture431', photo)).error);
+                await a('restore4', { id: (await a('history4'))[0].id, confirm: true });
+                assert.deepEqual(fs.readFileSync(file), localPng);
+                const pushed = await a('picture431', {
+                    ...(await inspect(rel)),
+                    mode: 'push',
+                    keys: ['first_mes'],
+                });
+                assert.equal(pushed.rel, rel, pushed.error);
+                const received = await a('details43', await inspect(rel));
+                assert.equal(received.right.art, beforeCard.left.art);
+                assert.equal(received.right.fields.first_mes, '旧开场');
+                assert.equal(received.right.fields.description, '对方');
+                assert.deepEqual(fs.readFileSync(file), localPng);
+                const {
+                    default: { PNG },
+                } = await import(pathToFileURL(path.join(st, 'node_modules/pngjs/lib/png.js')).href);
+                const largeImage = PNG.sync.write({
+                    width: 1200,
+                    height: 1200,
+                    data: (await import('node:crypto')).randomBytes(1200 * 1200 * 4),
+                });
+                assert(largeImage.length > unit);
+                fs.writeFileSync(file, codec.write(largeImage, cardData('大图', '本机')));
+                const originalData = codec.read(fs.readFileSync(path.join(rootB, rel)));
+                const big = await a('picture431', { ...(await inspect(rel)), mode: 'push', keys: [] });
+                assert.equal(big.rel, rel, big.error);
+                const verified = await a('details43', await inspect(rel));
+                assert.equal(verified.left.art, verified.right.art);
+                assert.equal(codec.read(fs.readFileSync(path.join(rootB, rel))), originalData);
+                console.log('PASS multi-block original PNG and exact destination character data');
+                console.log(
+                    'PASS picture-only pull, unchanged destination data, rollback, stale refusal, picture + field push',
+                );
                 console.log(
                     'PASS default artwork fallback, local priority, selective PNG data, preserved art and rollback',
                 );

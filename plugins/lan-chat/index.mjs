@@ -303,7 +303,7 @@ function localPreset(rel) {
 }
 
 // Decode only image chunks. Large character metadata must never enter the thumbnail.
-function artwork(file) {
+function artwork(file, full = false) {
     const fd = fs.openSync(file, 'r');
     const size = fs.fstatSync(fd).size;
     function read(pos, n) {
@@ -329,7 +329,13 @@ function artwork(file) {
                     h = dims.readUInt32BE(4);
                 requireValue(w && h && w <= 8192 && h <= 8192 && w * h <= 12000000, '图片尺寸超出预览限制');
             }
-            if (['IHDR', 'PLTE', 'tRNS', 'IDAT', 'IEND'].includes(type)) {
+            if (
+                ['IHDR', 'PLTE', 'tRNS', 'IDAT', 'IEND'].includes(type) ||
+                (full &&
+                    ['gAMA', 'cHRM', 'iCCP', 'sRGB', 'sBIT', 'bKGD', 'pHYs', 'acTL', 'fcTL', 'fdAT'].includes(
+                        type,
+                    ))
+            ) {
                 requireValue(type !== 'IHDR' || i === 0, '重复图片头');
                 used += length + 12;
                 requireValue(used <= 24 * 1024 * 1024, '图片过大，暂不预览');
@@ -392,7 +398,7 @@ async function readResource(rel, hash) {
     const root = JSON.parse(card ? codec.read(bytes) : bytes.toString('utf8'));
     requireValue(plain(root), '资源格式异常');
     const fields = Object.create(null);
-    let art;
+    let art, artSize;
     if (card) {
         const data = root.data ?? root;
         requireValue(plain(data) && typeof data.name === 'string', '无法识别角色卡');
@@ -400,7 +406,9 @@ async function readResource(rel, hash) {
         if (plain(data.extensions))
             for (const [key, value] of Object.entries(data.extensions))
                 if (safeKey(key)) fields['ext.' + key] = value;
-        art = digest(artwork(file));
+        const image = artwork(file, true);
+        art = digest(image);
+        artSize = image.length;
     } else {
         requireValue(plain(root.entries), '仅支持酒馆标准世界书');
         for (const [key, value] of Object.entries(root.entries)) {
@@ -409,11 +417,98 @@ async function readResource(rel, hash) {
         }
     }
     requireValue(Buffer.byteLength(JSON.stringify(fields)) <= FILE_LIMIT, '详情文本超过 8 MiB，请使用整份同步');
-    return { root, bytes, codec, view: { fields, art } };
+    return { root, bytes, codec, view: { fields, art, artSize } };
 }
-async function mergeResource(rel, hash, patch) {
+// Preserve the receiving PNG's text chunks verbatim for picture-only transfers.
+// The incoming image was filtered before sending and is filtered again on receipt.
+function replacePicture(image, original) {
+    const chunks = [image.subarray(0, -12)];
+    for (let pos = 8; pos + 12 <= original.length;) {
+        const end = pos + 12 + original.readUInt32BE(pos);
+        requireValue(end <= original.length, '角色卡数据不完整');
+        const type = original.toString('ascii', pos + 4, pos + 8);
+        if (['tEXt', 'iTXt', 'zTXt'].includes(type)) chunks.push(original.subarray(pos, end));
+        if (type === 'IEND') break;
+        pos = end;
+    }
+    chunks.push(image.subarray(-12));
+    return Buffer.concat(chunks);
+}
+function picturePart({ rel, source, offset, hash, size }) {
+    requireValue(typeof rel === 'string' && cardPath.test(rel) && source, '请选择角色 PNG');
+    sourceInfo(rel, source);
+    const image = artwork(allowedFile(rel), true);
+    requireValue(digest(image) === hash && image.length === size, '卡面已变化，请重新检查');
     requireValue(
-        plain(patch) && Object.keys(patch).length > 0 && Buffer.byteLength(JSON.stringify(patch)) <= FILE_LIMIT,
+        Number.isSafeInteger(offset) && offset >= 0 && offset < size && offset % BLOCK === 0,
+        '分块位置无效',
+    );
+    const bytes = image.subarray(offset, offset + BLOCK);
+    return { offset, size, sum: digest(bytes), data: bytes.toString('base64') };
+}
+async function receivePicture(peer, spec, part, patch) {
+    const { rel, expected, size, hash } = spec;
+    requireValue(
+        typeof rel === 'string' &&
+            cardPath.test(rel) &&
+            expected &&
+            typeof spec.session === 'string' &&
+            spec.session.length === 36 &&
+            size <= 24 * 1024 * 1024,
+        '无效卡面',
+    );
+    verifyTarget(rel, expected);
+    const { file, offset } = storePart(peer, { ...spec, mode: 'picture431:' + spec.session }, part);
+    if (offset < size) return { offset };
+    try {
+        const image = artwork(file, true);
+        requireValue(image.length === size && digest(image) === hash, '卡面校验失败');
+        return await mergeResource(rel, expected, patch, image);
+    } finally {
+        if (fs.existsSync(file)) fs.unlinkSync(file);
+    }
+}
+async function transferPicture(peer, b, source, patch) {
+    const { rel, mine, theirs, mode } = b,
+        push = mode === 'push';
+    const spec = {
+        rel,
+        session: randomUUID(),
+        expected: push ? theirs : mine,
+        source: push ? mine : theirs,
+        hash: source.art,
+        size: source.artSize,
+    };
+    requireValue(
+        cardPath.test(rel) &&
+            typeof spec.hash === 'string' &&
+            Number.isSafeInteger(spec.size) &&
+            spec.size > 0 &&
+            spec.size <= 24 * 1024 * 1024,
+        '请两端更新同步服务至 4.3.1',
+    );
+    for (let offset = 0; offset < spec.size; offset += BLOCK) {
+        const args = { ...spec, offset };
+        const part = push ? picturePart(args) : await call(currentPeer(peer), { op: 'readArt431', ...args });
+        const result = push
+            ? await call(currentPeer(peer), {
+                  op: 'writeArt431',
+                  ...spec,
+                  part,
+                  patch: offset + BLOCK >= spec.size ? patch : null,
+              })
+            : await receivePicture(currentPeer(peer), spec, part, patch);
+        if (result.rel === rel) return result;
+        requireValue(result.offset === offset + BLOCK, '卡面传输进度异常');
+    }
+    throw Error('未收到卡面保存确认，请重新检查');
+}
+
+async function mergeResource(rel, hash, patch, image) {
+    requireValue(
+        plain(patch) &&
+            (image || Object.keys(patch).length > 0) &&
+            Buffer.byteLength(JSON.stringify(patch)) <= FILE_LIMIT,
         '请选择要同步的内容，最多 8 MiB',
     );
     const { root, bytes, codec } = await readResource(rel, hash);
@@ -442,12 +537,18 @@ async function mergeResource(rel, hash, patch) {
         }
     }
     const json = JSON.stringify(root);
-    const output = codec ? codec.write(bytes, json) : Buffer.from(json);
+    let output = codec ? (Object.keys(patch).length ? codec.write(bytes, json) : bytes) : Buffer.from(json);
+    if (image) {
+        requireValue(codec, '请选择角色 PNG');
+        const next = replacePicture(image, output);
+        requireValue(codec.read(next) === codec.read(output), '角色设定校验失败');
+        output = next;
+    }
     requireValue(output.length <= (codec ? 32 : 8) * 1024 * 1024, '合并后文件超出详情限制');
     const tmp = allowedFile(rel) + '.' + randomUUID() + '.tmp';
     fs.writeFileSync(tmp, output, { flag: 'wx', mode: 0o600 });
     try {
-        return finishFile(tmp, rel, hash, digest(output), '同步所选内容');
+        return finishFile(tmp, rel, hash, digest(output), image ? '同步卡面及所选内容' : '同步所选内容');
     } finally {
         if (fs.existsSync(tmp)) fs.unlinkSync(tmp);
     }
@@ -461,7 +562,10 @@ async function compareResource(peer, b) {
         return { left: local, right: remote };
     }
     requireValue(
-        b.confirm === true && ['push', 'pull'].includes(mode) && Array.isArray(keys) && keys.length > 0,
+        b.confirm === true &&
+            ['push', 'pull'].includes(mode) &&
+            Array.isArray(keys) &&
+            (keys.length > 0 || b.op === 'picture431'),
         '请确认同步方向和内容',
     );
     const source = mode === 'push' ? local : await call(peer, { op: 'fields43', rel, hash: theirs });
@@ -470,6 +574,7 @@ async function compareResource(peer, b) {
         requireValue(typeof key === 'string' && Object.hasOwn(source.fields, key), '所选内容已变化');
         patch[key] = source.fields[key];
     }
+    if (b.op === 'picture431') return transferPicture(peer, b, source, patch);
     if (mode === 'push') {
         verifyTarget(rel, mine);
         return call(peer, { op: 'merge43', rel, hash: theirs, patch });
@@ -600,7 +705,7 @@ function catalog() {
             }
         }
     }
-    return { version: 4, resources42: true, details43: true, chunkSize: BLOCK, items: result };
+    return { version: 4, resources42: true, details43: true, picture431: true, chunkSize: BLOCK, items: result };
 }
 function snapshot(rel, expected) {
     const buf = readBytes(rel);
@@ -902,9 +1007,9 @@ function finishFile(file, rel, expected, hash, action, automatic = false) {
     }
     return { message: '已保存', rel };
 }
-function receivePart(peer, b, part) {
+function storePart(peer, b, part) {
     const { file, offset } = stage(peer, b);
-    const { size, rel, expected, mode, hash } = b;
+    const { size } = b;
     if (offset !== size) {
         requireValue(part?.size === size && part.offset === offset, '分块进度已变化，请重试');
         const bytes = Buffer.from(part.data, 'base64');
@@ -913,8 +1018,14 @@ function receivePart(peer, b, part) {
             '分块校验失败',
         );
         fs.writeFileSync(file, bytes, { flag: offset ? 'a' : 'wx', mode: 0o600 });
-        if (offset + bytes.length < size) return { offset: offset + bytes.length, size };
+        return { file, offset: offset + bytes.length };
     }
+    return { file, offset };
+}
+function receivePart(peer, b, part) {
+    const { size, rel, expected, mode, hash } = b;
+    const { file, offset } = storePart(peer, b, part);
+    if (offset < size) return { offset, size };
     const target = mode === 'copy' ? rel.slice(0, -6) + '-分支-' + randomUUID().slice(0, 8) + '.jsonl' : rel;
     const result = finishFile(
         file,
@@ -1097,6 +1208,8 @@ async function remote(req, res) {
                 }
             }
             if (b.op === 'catalog4') result = catalog();
+            else if (b.op === 'readArt431') result = picturePart(b);
+            else if (b.op === 'writeArt431') result = await receivePicture(peer, b, b.part, b.patch);
             else if (b.op === 'fields43') result = (await readResource(b.rel, b.hash)).view;
             else if (b.op === 'merge43') result = await mergeResource(b.rel, b.hash, b.patch);
             else if (b.op === 'thumb42') result = await queuedThumb(b.rel, b.hash);
@@ -1391,6 +1504,7 @@ export function init(router) {
                     result = {
                         resources42: true,
                         details43: true,
+                        picture431: true,
                         revision,
                         version: 4,
                         addresses: Object.values(os.networkInterfaces())
@@ -1462,6 +1576,7 @@ export function init(router) {
                 case 'preset42':
                     result = localPreset(b.rel);
                     break;
+                case 'picture431':
                 case 'details43':
                 case 'merge43':
                     result = await compareResource(currentPeer(peer), b);

@@ -86,7 +86,7 @@ function pair(parent, x, y, other) {
     if (!b) sides[1].append('（空）');
     parent.append(grid);
 }
-export function comparePanel({ a, foot, other, request, api, valid, done, batch }) {
+export function comparePanel({ canPicture, a, foot, other, request, api, valid, done, batch }) {
     const world = request.rel.startsWith('worlds/');
     const panel = el('div', '', 'lc-compare'),
         open = button('查看差异', load, 'primary'),
@@ -98,12 +98,25 @@ export function comparePanel({ a, foot, other, request, api, valid, done, batch 
         try {
             const { left, right } = await api('details43', request);
             if (!valid() || !panel.isConnected) return;
-            const x = left.fields,
-                y = right.fields,
+            const x = { ...left.fields },
+                y = { ...right.fields },
                 keys = differences(x, y);
+            const differentArt = !world && left.art && right.art && left.art !== right.art;
+            const selectable = differentArt && canPicture;
+            if (selectable) {
+                x['@art'] = left.art;
+                y['@art'] = right.art;
+                keys.unshift('@art');
+            }
             const added = keys.filter((k) => !Object.hasOwn(x, k)).length,
                 onlyLocal = keys.filter((k) => !Object.hasOwn(y, k)).length;
-            const art = world ? '' : left.art === right.art ? '卡面相同。' : '卡面图像数据不同。';
+            const art = world
+                ? ''
+                : left.art === right.art
+                  ? '卡面相同。'
+                  : canPicture
+                    ? '卡面不同。'
+                    : '同步卡面需两端更新同步服务至 4.3.1。';
             note.textContent = art + (keys.length ? '' : '可比较的内容相同，文件可能还有其他元数据或格式差异。');
             if (!keys.length) {
                 open.hidden = true;
@@ -144,7 +157,9 @@ export function comparePanel({ a, foot, other, request, api, valid, done, batch 
                     'small',
                     world
                         ? '按编号匹配，勾选后同步整个条目。请核对同编号的标题。'
-                        : '按字段同步，保留接收端卡面。列表类字段会整组替换。',
+                        : selectable
+                          ? '只勾选卡面即可换图，其他设定保持原样。'
+                          : '按字段同步，保留接收端卡面。列表类字段会整组替换。',
                 ),
                 list,
             );
@@ -163,6 +178,9 @@ export function comparePanel({ a, foot, other, request, api, valid, done, batch 
                 push.setAttribute('aria-pressed', String(mode === 'push'));
                 for (const [key, c] of inputs) {
                     c.checked = false;
+                    if (key === '@art')
+                        c.nextElementSibling.textContent =
+                            '卡面 · 使用' + (mode === 'pull' ? other : '本机') + '的图片';
                     c.disabled = !Object.hasOwn(mode === 'pull' ? y : x, key);
                 }
                 update();
@@ -179,7 +197,9 @@ export function comparePanel({ a, foot, other, request, api, valid, done, batch 
                           key +
                           ' ' +
                           ([...new Set([l?.comment, r?.comment].filter(Boolean))].join(' ↔ ') || '无标题')
-                        : label(key);
+                        : key === '@art'
+                          ? '卡面'
+                          : label(key);
                     const row = el('div', '', 'lc-field'),
                         cb = el('input'),
                         body = el('details'),
@@ -193,6 +213,14 @@ export function comparePanel({ a, foot, other, request, api, valid, done, batch 
                         else selected.delete(key);
                         update();
                     };
+                    if (key === '@art') {
+                        const title = el('label', '卡面 · 使用' + (mode === 'pull' ? other : '本机') + '的图片');
+                        cb.id = 'lc-picture431';
+                        title.htmlFor = cb.id;
+                        row.append(cb, title);
+                        list.append(row);
+                        continue;
+                    }
                     head.append(el('small', both ? '内容不同' : l === undefined ? '仅' + other : '仅本机'));
                     body.append(head);
                     row.append(cb, body);
@@ -213,10 +241,12 @@ export function comparePanel({ a, foot, other, request, api, valid, done, batch 
             panel.append(more);
             page();
             choose('pull');
-            panel.scrollIntoView?.({ block: 'start' });
+            const anchor = selectable ? a.querySelector('.card-stats') : panel;
+            (anchor ?? panel).scrollIntoView?.({ block: 'start' });
             async function apply() {
                 if (!valid() || busy || !selected.size) return;
-                const keys = [...selected],
+                const picture = selected.has('@art');
+                const keys = [...selected].filter((key) => key !== '@art'),
                     to = mode === 'pull' ? '本机' : other;
                 if (
                     !confirm(
@@ -225,9 +255,13 @@ export function comparePanel({ a, foot, other, request, api, valid, done, batch 
                             (mode === 'pull' ? other : '本机') +
                             ' → ' +
                             to +
-                            '\n同步所选 ' +
-                            keys.length +
-                            (world ? ' 个完整条目' : ' 个字段') +
+                            '\n' +
+                            (picture
+                                ? '替换' +
+                                  to +
+                                  '的卡面' +
+                                  (keys.length ? '，并同步 ' + keys.length + ' 个字段' : '，保留原有角色设定')
+                                : '同步所选 ' + keys.length + (world ? ' 个完整条目' : ' 个字段')) +
                             '？接收端将自动备份，未选内容保留。',
                     )
                 )
@@ -236,7 +270,12 @@ export function comparePanel({ a, foot, other, request, api, valid, done, batch 
                 update();
                 close.disabled = true;
                 try {
-                    const result = await api('merge43', { ...request, keys, mode, confirm: true });
+                    const result = await api(picture ? 'picture431' : 'merge43', {
+                        ...request,
+                        keys,
+                        mode,
+                        confirm: true,
+                    });
                     if (valid()) await done(result);
                 } catch (e) {
                     note.textContent = e.message;
