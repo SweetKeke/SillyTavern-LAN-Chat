@@ -101,6 +101,10 @@ if (process.argv[2]) {
         const forked = await lookup();
         assert.equal((await a('transfer4', { ...forked, mode: 'preview' })).state, 'fork');
         assert.ok((await a('transfer4', { ...forked, mode: 'auto', baseline: forked.mine })).error);
+        const branch = await a('step41', { ...forked, mode: 'pushCopy', confirm: true });
+        assert.match(branch.rel, /-分支-/);
+        assert.equal(fs.readFileSync(path.join(rootB, branch.rel), 'utf8'), base.replace('你好', '晚安'));
+        assert.equal(fs.readFileSync(path.join(rootB, rel), 'utf8'), more);
         const copy = await a('transfer4', { ...forked, mode: 'copy', confirm: true });
         assert.equal(fs.readFileSync(path.join(rootA, copy.rel), 'utf8'), more);
         assert.equal((await a('transfer4', { ...forked, mode: 'push', confirm: true })).rel, rel);

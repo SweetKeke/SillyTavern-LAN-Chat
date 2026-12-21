@@ -47,7 +47,56 @@ function same(a, b) {
 }
 const differences = (x, y) =>
     [...new Set([...Object.keys(x), ...Object.keys(y)])].filter((k) => !same(x[k], y[k]));
+// Compare display values only. Requests always use the original field keys and hashes.
+function readable(v, regex = false) {
+    if (v == null || (typeof v === 'string' && !v.trim())) return undefined;
+    if (typeof v !== 'object') return v;
+    if (Array.isArray(v)) {
+        const values = v.map((n) => readable(n, regex)).filter((n) => n !== undefined);
+        return values.length ? values : undefined;
+    }
+    const parts = Object.entries(v)
+        .filter(([k]) => !(regex && k === 'id'))
+        .map(([k, n]) => [k, readable(n, regex || k === 'ext.regex_scripts' || k === 'regex_scripts')])
+        .filter(([, n]) => n !== undefined);
+    return parts.length ? Object.fromEntries(parts) : undefined;
+}
+function worldSummary(head, l, r, other) {
+    const grid = el('span', '', 'lc-world-meta');
+    function values(v) {
+        const e = v.extensions || {},
+            pos = e.position ?? v.position;
+        return [
+            v.disable || v.enabled === false ? '已停用' : '已启用',
+            v.constant ? '常驻' : v.vectorized || e.vectorized ? '向量' : '关键词',
+            display('position', pos) ?? '—',
+            Number(pos) === 4 ? (v.depth ?? e.depth ?? '—') : '—',
+            v.order ?? v.insertion_order ?? '—',
+            (v.useProbability ?? e.useProbability) === false
+                ? '关闭'
+                : (display('probability', v.probability ?? e.probability) ?? '—'),
+        ];
+    }
+    const a = values(l ?? r),
+        b = values(r ?? l);
+    ['状态', '触发策略', '插入位置', '深度', '顺序', '概率'].forEach((title, i) => {
+        const item = el('span');
+        item.append(el('small', title));
+        if (a[i] === b[i]) item.append(String(a[i]));
+        else item.append(el('mark', '本机 ' + a[i]), el('mark', other + ' ' + b[i]));
+        grid.append(item);
+    });
+    head.append(grid);
+}
 function pair(parent, x, y, other) {
+    if (x === undefined || y === undefined) {
+        const grid = el('div', '', 'lc-pair lc-single'),
+            box = el('div');
+        box.append(el('small', x === undefined ? other : '本机'), el('span', format(x ?? y)));
+        grid.append(box);
+        parent.append(grid);
+        return;
+    }
     const grid = el('div', '', 'lc-pair');
     const sides = ['本机', other].map((title) => {
         const box = el('div');
@@ -195,7 +244,7 @@ function pretty(parent, key, x, y, other, all, persona, depth = 0) {
         [x, y].every((z) => !z || (Array.isArray(z) && z.every((v) => !instance(v)))) &&
         !['alternate_greetings', 'group_only_greetings'].includes(key)
     ) {
-        if (key === 'tags') {
+        if (key === 'tags' && x && y) {
             const grid = el('div', '', 'lc-pair');
             for (const [side, tags, otherTags] of [
                 ['本机', x, y],
@@ -212,8 +261,26 @@ function pretty(parent, key, x, y, other, all, persona, depth = 0) {
         } else pair(parent, x?.join('、'), y?.join('、'), other);
         return;
     }
+    if (
+        key === 'ext.regex_scripts' &&
+        [x, y].every(
+            (v) =>
+                !v ||
+                (Array.isArray(v) &&
+                    v.every((s) => s.scriptName) &&
+                    new Set(v.map((s) => s.scriptName)).size === v.length),
+        )
+    ) {
+        const names = [...new Set([...(x || []), ...(y || [])].map((s) => s.scriptName))];
+        const align = (v) => {
+            const map = new Map(v?.map((s, i) => [s.scriptName, { ...s, 执行顺序: i + 1 }]));
+            return names.map((name) => map.get(name));
+        };
+        x = align(x);
+        y = align(y);
+    }
     const fields = [...new Set([...Object.keys(x ?? {}), ...Object.keys(y ?? {})])].filter(
-        (k) => all || !same(x?.[k], y?.[k]),
+        (k) => !['id', 'uid'].includes(k) && (all || !same(x?.[k], y?.[k])),
     );
     if (!fields.length) {
         pair(parent, x ? '（空）' : undefined, y ? '（空）' : undefined, other);
@@ -241,7 +308,17 @@ function pretty(parent, key, x, y, other, all, persona, depth = 0) {
                 : label(k);
             if (array || instance(a) || instance(b)) {
                 const fold = el('details');
-                fold.append(el('summary', title));
+                const caption = el('summary', title);
+                if (key === 'entries' && instance(v)) worldSummary(caption, a, b, other);
+                if (v?.scriptName)
+                    caption.append(
+                        el(
+                            'small',
+                            (!a ? '仅' + other + ' · ' : !b ? '仅本机 · ' : '') +
+                                (v.disabled ? '已停用' : '已启用'),
+                        ),
+                    );
+                fold.append(caption);
                 fold.ontoggle = () => {
                     if (fold.open && fold.childElementCount === 1)
                         pretty(fold, k, a, b, other, all, persona, depth + 1);
@@ -304,8 +381,8 @@ export async function comparePanel({
     try {
         const { left, right } = await api(person ? 'personDetails44' : 'details43', request);
         if (!valid() || !panel.isConnected) return;
-        const x = { ...left.fields },
-            y = { ...right.fields };
+        const x = readable(left.fields) ?? {},
+            y = readable(right.fields) ?? {};
         if (card && modern) embedded(x, y);
         const art = person ? '头像' : '卡面';
         if ((card || person) && canPicture) {
@@ -405,9 +482,85 @@ export async function comparePanel({
             pull.disabled = !request.b;
             push.disabled = !request.a;
         }
-        if (!one) panel.append(controls, extras, hint);
+        const stats = a.querySelector('.card-stats'),
+            pictures = [],
+            saveImage = button('保存' + art, saveArt, 'primary lc-save-art');
+        saveImage.disabled = true;
+        const separate = stats && !one && diff.includes('@art') && x['@art'] && y['@art'];
+        if (separate) {
+            [...stats.children].forEach((box, i) => {
+                const radio = el('input'),
+                    line = el('label', '', 'lc-pick');
+                radio.type = 'radio';
+                radio.name = 'lc-picture';
+                radio.value = i ? 'pull' : 'push';
+                radio.onchange = () => {
+                    saveImage.disabled = false;
+                };
+                line.append(radio, '使用' + (i ? other : '本机') + art);
+                box.append(line);
+                box.onclick = (e) => {
+                    if (!line.contains(e.target) && !line.hidden) radio.click();
+                };
+                pictures.push(line);
+            });
+            panel.append(saveImage);
+        }
+        async function saveArt() {
+            const value = stats.querySelector('input:checked')?.value;
+            if (!value || busy || !valid() || fresh()) return;
+            if (
+                !confirm(
+                    '将' +
+                        (value === 'push' ? '本机' : other) +
+                        '的' +
+                        art +
+                        '保存到' +
+                        (value === 'push' ? other : '本机') +
+                        '，只替换图片，其他设定保持不变。' +
+                        (selected.size ? '尚未保存的字段选择将重置。' : ''),
+                )
+            )
+                return;
+            busy = true;
+            stats.inert = panel.inert = true;
+            update();
+            try {
+                const result = await api(person ? 'personSave44' : 'picture431', {
+                    ...request,
+                    keys: [],
+                    picture: true,
+                    copy: false,
+                    mode: value,
+                    confirm: true,
+                });
+                if (valid()) await done(result);
+            } catch (e) {
+                note.textContent = e.message;
+            } finally {
+                busy = false;
+                stats.inert = panel.inert = false;
+                update();
+            }
+        }
+        const fieldsOnly = diff.some((k) => k !== '@art') || person;
+        if (!one && fieldsOnly)
+            panel.append(
+                el('b', world ? '条目同步' : card || person ? '设定同步' : '参数同步'),
+                controls,
+                extras,
+                hint,
+            );
+        if (card || person)
+            for (const name of new Set(
+                [x, y].map((v) => (person ? v.lorebook : v['ext.world'])).filter(Boolean),
+            )) {
+                const book = rows.find((r) => r.id === 'worlds' && r.path === 'worlds/' + name + '.json');
+                if (book) panel.append(button('查看关联世界书《' + name + '》', () => related(book)));
+            }
         panel.append(tools, list);
-        if (!one) foot.replaceChildren(el('small', '覆盖前自动备份'), submit);
+        if (!one && !fieldsOnly) foot.replaceChildren();
+        if (!one && fieldsOnly) foot.replaceChildren(el('small', '覆盖前自动备份'), submit);
         const raw = el('details');
         raw.append(el('summary', '查看原始数据'));
         raw.ontoggle = () => {
@@ -440,8 +593,7 @@ export async function comparePanel({
                             draw();
                         }),
                     );
-                else if (matches() && !r.same)
-                    extras.append(button('查看关联世界书差异 ' + title, () => related(r)));
+                else if (matches() && !r.same) extras.append(el('small', title + ' 内容不同，请单独核对'));
                 else extras.append(el('small', title + (matches() ? ' 已存在' : ' 未找到源文件，仅同步绑定名称')));
             }
         }
@@ -453,7 +605,9 @@ export async function comparePanel({
             include = false;
             pull.setAttribute('aria-pressed', String(mode === 'pull'));
             push.setAttribute('aria-pressed', String(mode === 'push'));
-            all = fresh() || !diff.length;
+            all = fresh() || !diff.some((k) => k !== '@art');
+            for (const line of pictures) line.hidden = fresh();
+            saveImage.hidden = fresh();
             if (fresh()) for (const k of Object.keys(source())) selected.add(k);
             hint.textContent = world
                 ? '按编号匹配。勾选后同步完整条目，请核对标题。'
@@ -471,12 +625,14 @@ export async function comparePanel({
             const term = search.value.trim().toLowerCase();
             toggle.textContent = all ? '只看差异' : '显示全部';
             list.replaceChildren();
-            const filtered = (all ? keys : visibleDiff).filter(
-                (k) =>
-                    !term ||
-                    heading(k).toLowerCase().includes(term) ||
-                    JSON.stringify([x[k], y[k]]).toLowerCase().includes(term),
-            );
+            const filtered = (all ? keys : visibleDiff)
+                .filter((k) => k !== '@art')
+                .filter(
+                    (k) =>
+                        !term ||
+                        heading(k).toLowerCase().includes(term) ||
+                        JSON.stringify([x[k], y[k]]).toLowerCase().includes(term),
+                );
             let index = 0;
             const next = button('显示更多差异', () => page());
             function page() {
@@ -520,20 +676,6 @@ export async function comparePanel({
                     };
                     row.append(cb);
                     list.append(row);
-                    if (k === '@art') {
-                        const title = el(
-                            'label',
-                            one
-                                ? art + ' · ' + (r ? '仅' + other : '仅本机')
-                                : equal && !fresh()
-                                  ? art + '相同'
-                                  : art + ' · 使用' + (mode === 'pull' ? other : '本机') + '的图片',
-                        );
-                        cb.id = 'lc-picture431';
-                        title.htmlFor = cb.id;
-                        row.append(title);
-                        continue;
-                    }
                     const state = equal
                         ? '相同'
                         : l === undefined
@@ -541,19 +683,11 @@ export async function comparePanel({
                           : r === undefined
                             ? '仅本机'
                             : '有修改';
-                    head.append(el('small', state));
+                    const count = Array.isArray(l ?? r) && (!l || !r) ? ' · ' + (l ?? r).length + ' 条' : '';
+                    head.append(el('small', state + count));
                     if (entry(k)) {
-                        const info = (v) =>
-                            v
-                                ? v.disable || v.enabled === false
-                                    ? '禁用'
-                                    : v.constant
-                                      ? '常驻'
-                                      : v.vectorized
-                                        ? '向量'
-                                        : '关键词'
-                                : '无';
-                        head.append(el('small', info(l) === info(r) ? info(l) : info(l) + ' / ' + info(r)));
+                        row.classList.add('lc-world');
+                        worldSummary(head, l, r, other);
                     }
                     if (k === 'character_book' && bookItems) head.append(el('small', '整本替换'));
                     body.append(head);
@@ -580,6 +714,10 @@ export async function comparePanel({
         }
         for (const k of visibleDiff.slice(0, 5)) {
             const chip = button(heading(k), () => {
+                if (k === '@art') {
+                    stats?.scrollIntoView?.({ block: 'center' });
+                    return;
+                }
                 search.value = '';
                 all = false;
                 draw(k);

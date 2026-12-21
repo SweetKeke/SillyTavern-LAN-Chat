@@ -70,7 +70,10 @@ export const pages = [
         title: '接着上次的进度',
         steps: [
             ['检查差异', '两端保持在线。点检查更新，选择资源，点顶部差异标签定位。'],
-            ['确认方向', '箭头指向接收端。只勾选需要替换的项目，整份传输在「更多操作」中。若聊天分叉可保留两份。'],
+            [
+                '确认方向',
+                '箭头指向接收端。只勾选需要替换的项目，整份传输在「更多操作」中。聊天先选发送或导入，再选另存为新聊天或覆盖。',
+            ],
             ['恢复备份', '在接收端打开同步历史，找到覆盖记录并点恢复。文件再次变化后请先核对，避免覆盖新内容。'],
         ],
         faq: [
@@ -120,21 +123,47 @@ export function mount(launch, help) {
         observer.observe(document.body, { childList: true, subtree: true });
     }
     const { content } = drawer(document.querySelector('#extensions_settings'), '同步');
-    content.append(
-        el('b', '4.4.1 · 本次更新'),
-        el('p', '首次升级到此版，请安装新版同步服务并重启。以后更新扩展时会自动校验并安装随包的新版服务。'),
-    );
-    const history = disclosure(content, '历史更新记录').content;
-    history.append(
-        el('p', '4.3　角色卡与世界书局部同步、单独换图'),
-        el('p', '4.2　远端卡面预览和预设刷新'),
-        el('p', '4.1　大文件分块续传'),
-    );
     const tutorial = el('button', '使用教程');
     tutorial.type = 'button';
-    tutorial.className = 'menu_button';
+    tutorial.className = 'menu_button lc-tutorial';
     tutorial.onclick = help;
-    content.append(tutorial);
+    const log = el('button', '更新日志 · 4.5.0');
+    log.type = 'button';
+    log.className = 'menu_button lc-tutorial';
+    function showLog() {
+        const d = el('dialog');
+        d.className = 'lc4 lc-sub lc-log';
+        const close = el('button', '知道了');
+        close.onclick = () => d.close();
+        d.onclose = () => d.remove();
+        d.append(el('strong', '同步 · 4.5.0'));
+        for (const [title, ...lines] of [
+            ['新增', '聊天可双向发送、导入，遇到同名聊天可另存或覆盖。'],
+            [
+                '优化',
+                '直接选图保存卡面或头像，其他设定单独同步。',
+                '世界书按条目展示触发策略、位置、深度、顺序和概率。',
+                '使用教程移至扩展设置顶部。',
+            ],
+            ['修复', '空正则不再误报修改，单侧脚本只展示有内容的一端。'],
+        ]) {
+            const list = el('ul');
+            for (const line of lines) list.append(el('li', line));
+            d.append(el('b', title), list);
+        }
+        d.append(close);
+        document.body.append(d);
+        d.showModal();
+    }
+    log.onclick = showLog;
+    content.append(tutorial, log);
+    try {
+        const key = 'lan-chat:release';
+        if (localStorage.getItem(key) !== '4.5.0') {
+            showLog();
+            localStorage.setItem(key, '4.5.0');
+        }
+    } catch {}
     const faq = disclosure(content, '常见问题与连接排查').content;
     for (const p of pages) faq.append(el('b', p.faq[0]), el('p', p.faq[1]));
     const link = el('a', 'GitHub 项目地址');

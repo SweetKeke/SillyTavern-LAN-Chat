@@ -43,7 +43,15 @@ globalThis.fetch = async (_, req) => {
         {
             status: { version: 4, devices: paired ? [{ id: 'demo', ip: '127.0.0.1', port: 5555 }] : [] },
             watch4: {},
-            catalog4: { local: { items: [item] }, other: { items: [{ ...item, count: 3, hash: 'b' }] } },
+            catalog4: {
+                local: { items: [item, { ...resource, path: 'characters/Card.png' }] },
+                other: {
+                    items: [
+                        { ...item, count: 3, hash: 'b' },
+                        { ...resource, path: 'characters/Card.png' },
+                    ],
+                },
+            },
             transfer4: { state: 'ahead', left: [], right: [{ name: 'A', mes: '<i>Hi</i>' }] },
             history4: [],
         }[op],
@@ -53,6 +61,9 @@ await import('./public/scripts/extensions/third-party/lan-chat/index.js');
 const tick = () => new Promise((r) => setTimeout(r, 20)),
     q = (s) => document.querySelector(s);
 await tick();
+assert.equal(q('#extensions_settings .inline-drawer-content button').textContent, '使用教程');
+assert.match(q('.lc-log').textContent, /4.5.0/);
+q('.lc-log button').click();
 q('.lc-launch').click();
 await tick();
 assert.match(q('.lc-sub').textContent, /连接手机和电脑/);
@@ -66,6 +77,15 @@ assert.match(q('.lc-sub').textContent, /配对/);
 q('.lc-sub header button').click();
 assert.match(q('article').textContent, /新增 1/);
 assert.equal(q('article i'), null);
+for (const text of ['发送到手机', '从手机导入']) {
+    const btn = [...document.querySelectorAll('footer button')].find((b) => b.textContent === text);
+    assert(btn);
+    btn.click();
+    assert.match(q('.lc-chat-choice').textContent, /另存为新聊天.*覆盖原聊天/);
+    q('.lc-chat-choice button:last-child').click();
+    await tick();
+}
+console.log('PASS both chat directions, explicit destination options and cancel');
 q('.preferences').click();
 q('input[value=notify]').click();
 q('.lc-sub .primary').click();
@@ -253,7 +273,7 @@ console.log('PASS local portrait preferred on both devices, comparison and missi
         if (x.op === 'thumbnail42') return Response.json({ jpeg: '/9j/actual' });
         if (x.op === 'details43')
             return Response.json({
-                left: { fields: { description: '一样', first_mes: 'A', tags: [] } },
+                left: { fields: { description: '一样', first_mes: 'A', tags: ['示例'] } },
                 right: { fields: { description: '一样', first_mes: '<script>test</script>' } },
             });
         if (x.op === 'merge43') sent = x;
@@ -280,6 +300,32 @@ console.log('PASS local portrait preferred on both devices, comparison and missi
     q('footer .primary').click();
     await tick();
     assert.deepEqual(sent.keys, ['first_mes']);
+    const load = globalThis.fetch;
+    let script = [{ id: 'hidden-id', scriptName: '脚本A', findRegex: 'test', disabled: false, minDepth: 0 }];
+    globalThis.fetch = async (url, req) =>
+        JSON.parse(req.body).op === 'details43'
+            ? Response.json({
+                  left: { fields: { 'ext.regex_scripts': [], tags: [], character_book: { entries: [] } } },
+                  right: { fields: { 'ext.regex_scripts': script } },
+              })
+            : load(url, req);
+    q('.check').click();
+    await tick();
+    assert.equal(document.querySelectorAll('.lc-field').length, 1);
+    assert.match(q('.lc-field').textContent, /仅手机 · 1 条/);
+    q('.lc-field summary').click();
+    await tick();
+    q('.lc-field details details summary').click();
+    await tick();
+    assert.doesNotMatch(q('.lc-field').textContent, /hidden-id|（无）|有修改/);
+    assert.match(q('.lc-field').textContent, /脚本A/);
+    assert.match(q('.lc-field').textContent, /最小深度手机0/);
+    assert(q('.lc-single'));
+    script = null;
+    q('.check').click();
+    await tick();
+    assert(!q('.lc-field'));
+    console.log('PASS empty collections, one-sided regex, hidden internal IDs, zero and false');
     assert.equal(sent.mode, 'push');
     console.log('PASS compare changed fields only, escaped text, direction reset and selected keys');
     globalThis.fetch = async (_, req) => {
@@ -302,12 +348,12 @@ console.log('PASS local portrait preferred on both devices, comparison and missi
     await tick();
     assert(!q('article > button.primary'));
     await tick();
-    assert(!q('#lc-picture431').checked);
-    q('#lc-picture431').click();
-    q('.lc-direction button:last-child').click();
-    assert(!q('#lc-picture431').checked);
-    q('#lc-picture431').click();
-    q('footer .primary').click();
+    assert(q('.lc-save-art').disabled);
+    assert(!q('.lc-direction'));
+    q('.lc-pick input[value=pull]').click();
+    q('.lc-pick input[value=push]').click();
+    assert(!q('.lc-pick input[value=pull]').checked);
+    q('.lc-save-art').click();
     await tick();
     assert.equal(sent.op, 'picture431');
     assert.equal(sent.mode, 'push');
@@ -371,7 +417,7 @@ console.log('PASS local portrait preferred on both devices, comparison and missi
     assert(q('.lc-fields').textContent.includes('副标题'));
     q('.lc-chips button').click();
     q('.lc-options input').click();
-    assert(q('#lc-picture431').checked);
+    assert(!q('.lc-pick:not([hidden])'));
     q('.lc-options label:last-child input').click();
     q('footer .lc-merge').click();
     await tick();
@@ -380,6 +426,7 @@ console.log('PASS local portrait preferred on both devices, comparison and missi
         ['step41', 'personSave44'],
     );
     assert.equal(calls[1].copy, true);
+    assert.equal(calls[1].picture, true);
     assert(calls[1].keys.includes('lorebook'));
     console.log('PASS wand, native drawer, same-name personas, manual mapping, separate copy and companion book');
 }

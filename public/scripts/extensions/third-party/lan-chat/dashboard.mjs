@@ -1,7 +1,7 @@
-import { comparePanel } from './compare.mjs?v=4.4.1';
-import { installPreset, companion, portraits } from './assets.mjs?v=4.4.1';
-import { pages, commands, mount } from './guide.mjs?v=4.4.1';
-import { renderImports } from './sync.mjs?v=4.4.1';
+import { comparePanel } from './compare.mjs?v=4.5.0';
+import { installPreset, companion, portraits } from './assets.mjs?v=4.5.0';
+import { pages, commands, mount } from './guide.mjs?v=4.5.0';
+import { renderImports } from './sync.mjs?v=4.5.0';
 const el = (tag, text = '', cls = '') =>
     Object.assign(document.createElement(tag), { textContent: text, className: cls });
 const btn = (text, fn, cls = '') => Object.assign(el('button', text, cls), { type: 'button', onclick: fn });
@@ -321,6 +321,7 @@ export function dashboard({ api, context, peer, refresh }) {
     const args = (r) => ({ peer: key, rel: r.path, mine: r.a?.hash ?? null, theirs: r.b?.hash ?? null });
     const base = (r) => 'lan4.base.' + key + ':' + r.path;
     let streaming = false,
+        canPushCopy = false,
         compatible = false;
     const progress = el('progress');
     progress.hidden = true;
@@ -328,7 +329,7 @@ export function dashboard({ api, context, peer, refresh }) {
     $('small').after(progress);
     async function move(r, req) {
         if (streaming) throw Error('已有文件传输中');
-        const size = (req.mode === 'push' ? r.a : r.b).size;
+        const size = (req.mode.startsWith('push') ? r.a : r.b).size;
         if (!compatible) {
             if (Math.max(r.a?.size || 0, r.b?.size || 0) > 8 * 1024 * 1024)
                 throw Error('大文件需要双方更新至 4.1 并重启酒馆');
@@ -388,6 +389,7 @@ export function dashboard({ api, context, peer, refresh }) {
             if (target !== key) return;
             const { local, other: remote } = await api('catalog4', { peer: key, features44: true });
             if (run !== seq) return;
+            canPushCopy = !!(local.pushCopy && remote.pushCopy);
             modern = !!(local.features44 && remote.features44);
             personError =
                 local.peopleError ||
@@ -927,27 +929,67 @@ export function dashboard({ api, context, peer, refresh }) {
         foot.append(el('small', '覆盖前自动备份'));
         const action = (text, m, primary = false) => {
             const plan = companion(rows, r, m);
-            if (plan.card)
-                text = m === 'push' ? '发送聊天和 PNG' : m === 'copy' ? '另存分支和 PNG' : '导入聊天和 PNG';
+            if (plan.card) text += ' + PNG';
             foot.append(btn(text, () => act(r, m).catch(error), primary ? 'primary' : ''));
         };
         if (!r.same) {
-            if (chat && r.a && active() === r.path && r.b)
-                a.append(el('small', '当前聊天正在使用，接收时请保留两份，或切到其他聊天再覆盖。'));
-            if (r.b && chat && r.a) action('保留两份', 'copy', state === 'fork');
-            if (r.a && state !== 'fork' && state !== 'ahead')
-                action(r.b ? '覆盖到' + other : '发送到' + other, 'push', state === 'behind');
-            if (r.b && state !== 'fork' && state !== 'behind' && (!chat || active() !== r.path))
+            if (r.a)
+                action(chat || !r.b ? '发送到' + other : '覆盖到' + other, 'push', !r.b || state === 'behind');
+            if (r.b)
                 action(
-                    chat && state === 'ahead' ? '从' + other + '接着聊' : r.a ? '覆盖到本机' : '导入到本机',
+                    chat ? '从' + other + '导入' : r.a ? '覆盖到本机' : '导入到本机',
                     'pull',
-                    state !== 'behind',
+                    !r.a || state === 'ahead' || !chat,
                 );
         }
         if (chat && r.a) foot.append(btn('打开本机聊天', () => openChat(r.path).catch(error)));
         batch();
     }
+    function chatChoice(r, m, prefix) {
+        return new Promise((resolve) => {
+            const box = el('div', '', 'lc-chat-choice'),
+                push = m === 'push',
+                d = panel(push ? '发送到' + other : '从' + other + '导入', box);
+            let choice;
+            d.onclose = () => {
+                d.remove();
+                resolve(choice);
+            };
+            const pick = (v) => {
+                    choice = v;
+                    d.close();
+                },
+                locked = !push && active() === r.path;
+            box.append(
+                el('b', r.path.split('/').pop()),
+                el('p', '本机 ' + r.a.count + ' 条 · ' + other + ' ' + r.b.count + ' 条'),
+            );
+            if (prefix) box.append(el('small', prefix));
+            const save = btn('另存为新聊天', () => pick(push ? 'pushCopy' : 'copy'), 'primary'),
+                replace = btn('覆盖原聊天', () => pick(m));
+            save.disabled = push && (!compatible || !canPushCopy);
+            replace.disabled = locked;
+            box.append(
+                el(
+                    'p',
+                    save.disabled
+                        ? '发送并另存需要两端更新同步服务至 4.5 并重启。'
+                        : '在' + (push ? other : '本机') + '新增一份聊天，原聊天不变。',
+                ),
+                save,
+                el(
+                    'p',
+                    locked
+                        ? '本机正在使用这条聊天，请切换聊天后再覆盖。'
+                        : '覆盖会替换' + (push ? other : '本机') + '的原聊天，替换前自动备份。',
+                ),
+                replace,
+                btn('取消', () => pick()),
+            );
+        });
+    }
     async function act(r, m) {
+        const originalKey = key;
         const plan = companion(rows, r, m);
         if (plan.problem) throw Error(plan.problem);
         const prefix = plan.card
@@ -955,7 +997,10 @@ export function dashboard({ api, context, peer, refresh }) {
             : plan.different
               ? '同名角色卡内容不同，将保留接收端原卡，仅传聊天。\n'
               : '';
-        if (
+        if (r.id === 'chats' && r.a && r.b) {
+            m = await chatChoice(r, m, prefix);
+            if (!m || key !== originalKey) return;
+        } else if (
             !confirm(
                 prefix +
                     {
@@ -972,7 +1017,7 @@ export function dashboard({ api, context, peer, refresh }) {
         await watch();
         if (key !== request.peer) throw Error('设备已切换，请重新选择');
         if (plan.card) {
-            const direction = m === 'push' ? 'push' : 'pull';
+            const direction = m.startsWith('push') ? 'push' : 'pull';
             await move(plan.card, { ...args(plan.card), mode: direction, confirm: true });
             if (key !== request.peer) throw Error('已传角色卡，设备已切换，聊天未传输');
         }
@@ -989,7 +1034,7 @@ export function dashboard({ api, context, peer, refresh }) {
         if (key !== request.peer) return;
         await check(false);
         notice((plan.card ? 'PNG 与聊天 · ' : '') + result.message + ' · ' + result.rel);
-        if (r.id === 'chats' && m !== 'push') {
+        if (r.id === 'chats' && !m.startsWith('push')) {
             try {
                 const name = r.path.split('/')[1] + '.png';
                 if (

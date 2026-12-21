@@ -974,6 +974,7 @@ function catalog(includePeople = false) {
     return {
         version: 4,
         features44: true,
+        pushCopy: true,
         peopleError,
         resources42: true,
         details43: true,
@@ -1301,19 +1302,20 @@ function receivePart(peer, b, part) {
     const { size, rel, expected, mode, hash } = b;
     const { file, offset } = storePart(peer, b, part);
     if (offset < size) return { offset, size };
-    const target = mode === 'copy' ? rel.slice(0, -6) + '-分支-' + randomUUID().slice(0, 8) + '.jsonl' : rel;
+    const branch = mode === 'copy' || mode === 'pushCopy';
+    const target = branch ? rel.slice(0, -6) + '-分支-' + randomUUID().slice(0, 8) + '.jsonl' : rel;
     const result = finishFile(
         file,
         target,
-        mode === 'copy' ? null : expected,
+        branch ? null : expected,
         hash,
-        { copy: '保留分支', auto: '自动导入', push: '来自配对设备', pull: '导入' }[mode],
+        { pushCopy: '接收为新聊天', copy: '保留分支', auto: '自动导入', push: '来自配对设备', pull: '导入' }[mode],
         mode === 'auto',
     );
     return { ...result, offset: size, size };
 }
 function remotePart(peer, b) {
-    requireValue(b.mode === 'push', '无效发送请求');
+    requireValue(b.mode === 'push' || (b.mode === 'pushCopy' && b.rel.startsWith('chats/')), '无效发送请求');
     if (b.op === 'offset41') {
         verifyTarget(b.rel, b.expected);
         return { offset: stage(peer, b).offset };
@@ -1322,15 +1324,15 @@ function remotePart(peer, b) {
 }
 async function step(peer, b) {
     const { rel, mode, mine, theirs } = b,
-        push = mode === 'push';
-    requireValue(['push', 'pull', 'copy', 'auto'].includes(mode), '无效传输方式');
+        push = mode === 'push' || mode === 'pushCopy';
+    requireValue(['push', 'pushCopy', 'pull', 'copy', 'auto'].includes(mode), '无效传输方式');
     if (mode === 'auto')
         requireValue(
             rel.startsWith('chats/') && mine && mine === b.baseline && !occupied(rel),
             '不符合自动续聊条件',
         );
     else requireValue(b.confirm === true, '请确认传输');
-    if (mode === 'copy') requireValue(rel.startsWith('chats/'), '只能另存聊天');
+    if (mode === 'copy' || mode === 'pushCopy') requireValue(rel.startsWith('chats/'), '只能另存聊天');
     const hash = push ? mine : theirs,
         expected = push ? theirs : mine;
     const size = push ? sourceInfo(rel, hash).size : b.size;
@@ -1770,7 +1772,7 @@ async function start(user) {
     }
 }
 // Signed release counter, independent of the web extension version.
-const SERVICE_BUILD = 1;
+const SERVICE_BUILD = 2;
 const publisher = 'MCowBQYDK2VwAyEAri+CygUKY+WjVcTWqS6Xl5teo4b+HDSz5wU+Nq70Y0w=';
 const runningFile = fileURLToPath(import.meta.url);
 const runningDigest = digest(fs.readFileSync(runningFile, 'utf8').replace(/\r\n/g, '\n'));
@@ -2068,4 +2070,4 @@ export function exit() {
     server?.close();
     udp?.close();
 }
-// lan-chat-signature: P5QfI2r281z9BiJ5mTv1n7vKkhOyOYNFLYqw2p1TOYLMHm2H/O9wDbBMK+jjg/hhWu6InWyqdGgDF0K/Slf5Bw==
+// lan-chat-signature: GDMs2hAy1272o8qvu+dd3n2iGgIP5jcX2XxM2VHmBuh8RerVJZt7HY3nwfW5yi1CpT3CvKkyHs62NJwQh/AVCw==
