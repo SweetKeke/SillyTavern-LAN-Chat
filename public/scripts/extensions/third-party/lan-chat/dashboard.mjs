@@ -1,7 +1,7 @@
-import { comparePanel } from './compare.mjs?v=4.7.0';
-import { installPreset, companion, portraits } from './assets.mjs?v=4.7.0';
-import { pages, commands, mount } from './guide.mjs?v=4.7.0';
-import { renderImports } from './sync.mjs?v=4.7.0';
+import { comparePanel } from './compare.mjs?v=4.8.0';
+import { installPreset, companion, portraits } from './assets.mjs?v=4.8.0';
+import { pages, commands, mount } from './guide.mjs?v=4.8.0';
+import { renderImports } from './sync.mjs?v=4.8.0';
 const el = (tag, text = '', cls = '') =>
     Object.assign(document.createElement(tag), { textContent: text, className: cls });
 const btn = (text, fn, cls = '') => Object.assign(el('button', text, cls), { type: 'button', onclick: fn });
@@ -62,11 +62,12 @@ export function dashboard({ api, context, peer, refresh }) {
         ['a', '仅' + here],
         ['b', '仅' + other],
         ['diff', '内容不同'],
+        ['extra', '仅附加数据不同'],
         ['same', '内容相同'],
         ['blocked', '未核对'],
     ];
     function bucket(r) {
-        return r.blocked ? 'blocked' : !r.a ? 'b' : !r.b ? 'a' : r.same ? 'same' : 'diff';
+        return r.blocked ? 'blocked' : !r.a ? 'b' : !r.b ? 'a' : r.same ? 'same' : r.extra ? 'extra' : 'diff';
     }
     function drawSummary() {
         summary.replaceChildren();
@@ -138,6 +139,16 @@ export function dashboard({ api, context, peer, refresh }) {
             }
         }
         cursor = result.revision;
+        if (
+            modal.open &&
+            group === 0 &&
+            !pending &&
+            !streaming &&
+            result.changes.some((x) => x.startsWith('chats/'))
+        )
+            setTimeout(() => {
+                if (modal.open && group === 0 && !pending && !streaming) check(true, true);
+            }, 0);
     }
     function watch() {
         if (!monitor) monitor = poll().finally(() => (monitor = null));
@@ -382,7 +393,7 @@ export function dashboard({ api, context, peer, refresh }) {
         }
     }
 
-    async function check(background) {
+    async function check(background, readOnly = false) {
         if (pending || streaming) return;
         if (!key) {
             notice('请先打开设备菜单进行配对');
@@ -435,6 +446,7 @@ export function dashboard({ api, context, peer, refresh }) {
                 r.blocked = !!(r.blocked || (r.a && !r.a.hash) || (r.b && !r.b.hash));
                 r.same = !!(!r.blocked && r.a && r.b && r.a.hash === r.b.hash);
                 if (r.id !== 'chats' || r.blocked) continue;
+                r.extra = !r.same && !!r.a?.bodyHash && r.a.bodyHash === r.b?.bodyHash && r.a.count === r.b.count;
                 if (r.same) {
                     if (localStorage.getItem(base(r)) !== r.a.hash) localStorage.setItem(base(r), r.a.hash);
                     continue;
@@ -444,6 +456,7 @@ export function dashboard({ api, context, peer, refresh }) {
                     continue;
                 }
                 if (
+                    !readOnly &&
                     mode === 'auto' &&
                     r.a.hash === localStorage.getItem(base(r)) &&
                     r.b.count > r.a.count &&
@@ -472,7 +485,8 @@ export function dashboard({ api, context, peer, refresh }) {
             label('在线');
             picked.clear();
             const skipped = rows.filter((r) => r.blocked).length;
-            const count = rows.filter((r) => !r.same && !r.blocked).length;
+            const extraCount = rows.filter((r) => r.extra).length;
+            const count = rows.filter((r) => !r.same && !r.blocked && !r.extra).length;
             caption.textContent = '同步' + (mode !== 'manual' && count ? '  • ' + count : '');
             notice(
                 (received ? '已自动接收 ' + received + ' 条存档 · ' : '') +
@@ -480,9 +494,12 @@ export function dashboard({ api, context, peer, refresh }) {
                         ? '未读取到可比较的文件'
                         : (count
                               ? '全部分类 · ' + count + ' 项差异'
-                              : skipped
-                                ? '暂无已确认的差异'
-                                : '已核对的 ' + rows.length + ' 个文件内容相同') +
+                              : extraCount
+                                ? '未发现其他差异'
+                                : skipped
+                                  ? '暂无已确认的差异'
+                                  : '已核对的 ' + rows.length + ' 个文件内容相同') +
+                          (extraCount ? ' · ' + extraCount + ' 项仅附加数据不同' : '') +
                           (skipped ? ' · ' + skipped + ' 项未核对' : '')),
             );
             if (modal.open) render();
@@ -726,9 +743,31 @@ export function dashboard({ api, context, peer, refresh }) {
         }
         detail(selected, n).catch(error);
     }
+    function problems(r) {
+        const issues = [];
+        for (const [device, item] of [
+            [here, r.a],
+            [other, r.b],
+        ]) {
+            if (!item) continue;
+            if (item.blocked || !item.hash)
+                issues.push(
+                    device +
+                        ' · ' +
+                        (item.reason ||
+                            (r.id === 'personas'
+                                ? '无法核对头像，请检查对应的 PNG 文件'
+                                : '无法核对文件，请更新同步服务后重试')),
+                );
+            else if (!compatible && item.size > 8388608)
+                issues.push(device + ' · 文件超过旧版传输限制，请更新两端同步服务并重启酒馆。');
+        }
+        return issues;
+    }
     function status(r) {
+        if (r.extra) return '聊天正文相同 · 附加数据不同';
         return r.blocked
-            ? '超出限制或格式异常'
+            ? problems(r)[0] || '未核对'
             : r.same
               ? '此文件内容相同'
               : !r.a
@@ -828,7 +867,10 @@ export function dashboard({ api, context, peer, refresh }) {
         hero.append(title);
         a.append(hero);
         if (r.blocked) {
-            a.append('文件超出版本限制、格式异常或无法读取。大文件需两端升级至 4.1，单文件上限 512 MiB。');
+            for (const issue of problems(r)) a.append(el('p', issue, 'card-note'));
+            a.append(el('small', r.path));
+            if (person)
+                a.append(el('p', '请在对应设备的「用户设定管理」检查头像。若原图丢失，请重新上传后再检查。'));
             return;
         }
         const size = (x) => (!x ? '暂无' : chat ? x.count + ' 条' : Math.ceil(x.size / 1024) + ' KB');
@@ -854,7 +896,15 @@ export function dashboard({ api, context, peer, refresh }) {
                 ? { state: 'same', left: [], right: [] }
                 : await api(compatible ? 'preview41' : 'transfer4', { ...args(r), mode: 'preview' });
             if (n !== token) return;
-            state = data.state;
+            state = r.extra ? 'extra' : data.state;
+            if (r.extra)
+                a.append(
+                    el(
+                        'p',
+                        '两端的发言人和当前消息正文一致。时间、备选回复或聊天设置等附加数据仍有差异。只想接着聊，无需重复覆盖。',
+                        'card-note',
+                    ),
+                );
             if (chat && !r.same) {
                 const plan = companion(rows, r, state === 'behind' || (r.a && !r.b) ? 'push' : 'pull');
                 if (plan.card)
@@ -865,14 +915,15 @@ export function dashboard({ api, context, peer, refresh }) {
                     a.append(el('p', '两边角色卡不同，传聊天会保留接收端原卡。', 'card-note'));
             }
 
-            r.diff =
-                state === 'fork'
-                    ? '剧情分叉或元数据变化'
-                    : state === 'ahead'
-                      ? other + '新增 ' + (r.b.count - r.a.count) + ' 条'
-                      : state === 'behind'
-                        ? '本机新增 ' + (r.a.count - r.b.count) + ' 条'
-                        : '';
+            r.diff = r.extra
+                ? '正文相同，附加数据不同'
+                : state === 'fork'
+                  ? '剧情分叉或元数据变化'
+                  : state === 'ahead'
+                    ? other + '新增 ' + (r.b.count - r.a.count) + ' 条'
+                    : state === 'behind'
+                      ? '本机新增 ' + (r.a.count - r.b.count) + ' 条'
+                      : '';
             if (state === 'ahead' || state === 'behind')
                 stats.firstChild.after(el('span', state === 'ahead' ? '←' : '→', 'direction'));
             const sub = $('.selected small:last-child');

@@ -1,4 +1,4 @@
-import { dashboard } from './dashboard.mjs?v=4.7.0';
+import { dashboard } from './dashboard.mjs?v=4.8.0';
 import { disclosure, menuButton } from './native-ui.mjs';
 
 jQuery(() => {

@@ -62,7 +62,7 @@ const tick = () => new Promise((r) => setTimeout(r, 20)),
     q = (s) => document.querySelector(s);
 await tick();
 assert.equal(q('#extensions_settings .inline-drawer-content button').textContent, '使用教程');
-assert.match(q('.lc-log').textContent, /4.7.0/);
+assert.match(q('.lc-log').textContent, /4.8.0/);
 q('.lc-log button').click();
 q('.lc-launch').click();
 await tick();
@@ -119,7 +119,7 @@ globalThis.fetch = async (_, req) =>
     Response.json(
         JSON.parse(req.body).op === 'catalog4'
             ? { local: { chunkSize: 5242880, items: local }, other: { chunkSize: 5242880, items: remote } }
-            : {},
+            : { left: [], right: [], state: 'fork' },
     );
 for (let i = 0; i < 2; i++) {
     q('.check').click();
@@ -143,6 +143,18 @@ q('.check').click();
 await tick();
 assert.match(q('small').textContent, /未读取/);
 console.log('PASS side reversal, filters, missing hashes, empty catalog');
+local = [{ ...item, bodyHash: 'sameText' }];
+remote = [{ ...item, hash: 'changed', bodyHash: 'sameText' }];
+q('nav button').click();
+q('.check').click();
+await tick();
+assert.match(q('.lc-counts').textContent, /仅附加数据不同 1/);
+assert.doesNotMatch(q('.lc-counts').textContent, /内容不同/);
+remote = [{ ...item, blocked: true, reason: '聊天第 2 行格式无效' }];
+q('.check').click();
+await tick();
+assert.match(q('article').textContent, /手机 · 聊天第 2 行格式无效/);
+q('nav button:nth-child(2)').click();
 const { installPreset, companion } = await import('./public/scripts/extensions/third-party/lan-chat/assets.mjs');
 const select = document.createElement('select');
 select.add(new Option('原选择', '0'));

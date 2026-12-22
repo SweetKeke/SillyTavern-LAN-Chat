@@ -84,6 +84,44 @@ if (process.argv[2]) {
                 theirs: other.items.find((x) => x.path === rel).hash,
             };
         };
+        {
+            const name = 'chats/Card/开头...结尾.jsonl';
+            const target = path.join(rootA, name),
+                src = path.join(rootB, name);
+            fs.writeFileSync(target, more);
+            fs.writeFileSync(src, base);
+            const versions = async () => {
+                const { local, other } = await a('catalog4', { peer });
+                return [local, other].map((c) => c.items.find((r) => r.path === name));
+            };
+            let [pc, phone] = await versions();
+            assert.ok(phone.bodyHash);
+            assert.notEqual(pc.bodyHash, phone.bodyHash);
+            const cursor = (await a('status')).revision;
+            const received = await a('step41', {
+                peer,
+                rel: name,
+                mine: pc.hash,
+                theirs: phone.hash,
+                mode: 'pull',
+                size: phone.size,
+                confirm: true,
+            });
+            assert.equal(received.rel, name);
+            assert.equal(fs.readFileSync(target, 'utf8'), base);
+            assert.ok((await a('watch4', { tab: 'pc', cursor })).changes.includes(name));
+            [pc, phone] = await versions();
+            assert.equal(pc.hash, phone.hash);
+            fs.writeFileSync(target, base.replace('{}', '{"flag":true}').replace('\n', '\r\n'));
+            [pc, phone] = await versions();
+            assert.notEqual(pc.hash, phone.hash);
+            assert.equal(pc.bodyHash, phone.bodyHash);
+            fs.writeFileSync(target, base + '\nnot-json');
+            [pc] = await versions();
+            assert.equal(pc.reason, '聊天第 3 行格式无效');
+            fs.writeFileSync(target, base);
+            console.log('PASS dotted chat, phone overwrite, receiver notification, metadata-only, malformed line');
+        }
         const info = await lookup();
         assert.equal((await a('transfer4', { ...info, mode: 'preview' })).state, 'ahead');
         assert.ok((await a('transfer4', { ...info, mode: 'auto' })).error);
@@ -401,6 +439,12 @@ if (process.argv[2]) {
             assert.equal(readPower(rootB).power_user.persona_descriptions['b.png'].title, '电脑');
             assert.equal((await a('personLocal44', { rel: local.path })).title, '电脑');
             assert.ok((await a('personLocal44', { rel: '../settings.json' })).error);
+            const missing = readPower(rootA);
+            missing.power_user.personas['missing.png'] = '缺图';
+            fs.writeFileSync(path.join(rootA, 'settings.json'), JSON.stringify(missing));
+            const lost = (await people())[0].find((x) => x.path === 'personas/missing.png');
+            assert.equal(lost.blocked, true);
+            assert.match(lost.reason, /缺少头像/);
             const settings = await inspect(preset);
             const presetCompare = await a('details43', settings);
             assert.equal(presetCompare.right.fields.temperature, 0.4);

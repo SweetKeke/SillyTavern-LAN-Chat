@@ -128,7 +128,7 @@ export function mount(launch, help) {
     tutorial.type = 'button';
     tutorial.className = 'menu_button lc-tutorial';
     tutorial.onclick = help;
-    const log = el('button', '更新日志 · 4.7.0');
+    const log = el('button', '更新日志 · 4.8.0');
     log.type = 'button';
     log.className = 'menu_button lc-tutorial';
     function showLog() {
@@ -137,13 +137,10 @@ export function mount(launch, help) {
         const close = el('button', '知道了');
         close.onclick = () => d.close();
         d.onclose = () => d.remove();
-        d.append(el('strong', '同步 · 4.7.0'));
+        d.append(el('strong', '同步 · 4.8.0'));
         for (const [title, ...lines] of [
-            [
-                '优化',
-                '世界书条目按差异数量显示单行摘要、双色数值或两端对照表。',
-                '标题旁的实心圆表示启用，空心圆表示停用。展开仍可查看正文和详细设置。',
-            ],
+            ['修复', '文件名里的连续句点不再阻止聊天同步。接收聊天时自动刷新已打开的聊天列表。'],
+            ['优化', '区分正文和附加数据差异，未核对项目显示具体设备与原因。两端更新同步服务并重启酒馆后生效。'],
         ]) {
             const list = el('ul');
             for (const line of lines) list.append(el('li', line));
@@ -160,9 +157,9 @@ export function mount(launch, help) {
     content.append(tutorial, tip, log);
     try {
         const key = 'lan-chat:release';
-        if (localStorage.getItem(key) !== '4.7.0') {
+        if (localStorage.getItem(key) !== '4.8.0') {
             showLog();
-            localStorage.setItem(key, '4.7.0');
+            localStorage.setItem(key, '4.8.0');
         }
     } catch {}
     const faq = disclosure(content, '常见问题与连接排查').content;

@@ -116,7 +116,12 @@ export function scanContent(base) {
 // 只允许写进上面这些目录
 function safeTarget(base, rel) {
     const clean = String(rel).replace(/\\/g, '/');
-    requireValue(clean && !clean.includes('..') && !clean.startsWith('/'), '路径无效');
+    requireValue(
+        clean &&
+            !/[:\0]/.test(clean) &&
+            clean.split('/').every((part) => part && part !== '.' && part !== '..' && !/[. ]$/.test(part)),
+        '路径无效',
+    );
     const allowed = CONTENT.flatMap((c) => c.dirs || []).some(
         (dir) => clean === dir || clean.startsWith(dir + '/'),
     );
@@ -290,7 +295,8 @@ let revision = 0;
 const presetPath = /^(OpenAI Settings|TextGen Settings|KoboldAI Settings|NovelAI Settings)\/[^/]+\.json$/i;
 const cardPath = /^characters\/[^/]+\.png$/i;
 function changedResource(rel) {
-    if (!presetPath.test(rel) && !cardPath.test(rel) && !personaPath.test(rel)) return;
+    if (!presetPath.test(rel) && !cardPath.test(rel) && !personaPath.test(rel) && !rel.startsWith('chats/'))
+        return;
     changes.set(rel, ++revision);
 }
 function changesSince(cursor) {
@@ -645,11 +651,38 @@ function personState(rel, power) {
     const fields = { ...emptyPerson, name: power.personas[name] };
     for (const k of personKeys.slice(1)) fields[k] = meta[k] ?? emptyPerson[k];
     const stat = fs.statSync(file);
-    requireValue(stat.size > 0 && stat.size <= FILE_LIMIT, '用户头像超过 8 MiB 或为空');
+    requireValue(stat.size > 0, '头像文件为空');
+    requireValue(stat.size <= FILE_LIMIT, '头像超过 8 MiB');
     const key = [stat.size, stat.ctimeMs, stat.mtimeMs, stat.ino].join('/');
     if (cache.get(rel)?.key !== key) cache.set(rel, { key, art: fileHash(file) });
     const art = cache.get(rel).art;
     return { fields, art, hash: digest(JSON.stringify([fields, art])), size: stat.size, mtime: stat.mtimeMs };
+}
+// Only expose known diagnostic strings, never OS paths or chat excerpts.
+function readIssue(err, person = false) {
+    if (err.code === 'ENOENT') return person ? '缺少头像文件，用户设定仍在' : '文件已移动或删除';
+    if (['EPERM', 'EACCES'].includes(err.code)) return '没有读取权限';
+    if (err.code === 'ERR_ENCODING_INVALID_ENCODED_DATA') return '聊天不是有效的 UTF-8';
+    if (
+        [
+            '头像文件为空',
+            '头像超过 8 MiB',
+            '头像目录或文件名无效',
+            '不支持链接头像',
+            '文件路径无效',
+            '不支持链接文件',
+            '文件类型不支持',
+            '空聊天',
+            '文件为空',
+            '文件超过 512 MiB',
+            '聊天格式无效',
+            '单条消息过大',
+        ].includes(err.message)
+    )
+        return err.message;
+    if (err.message === '请选择 PNG 用户头像') return '头像文件名或格式不受支持，需要 PNG';
+    if (/^聊天第 [0-9]+ 行(格式无效|过长)$/.test(err.message)) return err.message;
+    return person ? '头像暂时无法读取' : '文件暂时无法读取';
 }
 function listPeople() {
     const items = [];
@@ -666,8 +699,8 @@ function listPeople() {
         try {
             const { fields, ...meta } = personState(rel, power);
             items.push({ ...row, ...meta });
-        } catch {
-            items.push({ ...row, blocked: true });
+        } catch (e) {
+            items.push({ ...row, blocked: true, reason: readIssue(e, true) });
         }
     }
     return items;
@@ -958,8 +991,8 @@ function catalog(includePeople = false) {
             try {
                 const value = sourceInfo(rel);
                 result.push({ ...value, id, active: occupied(rel) });
-            } catch {
-                result.push({ ...item, id, blocked: true });
+            } catch (e) {
+                result.push({ ...item, id, blocked: true, reason: readIssue(e) });
             }
         }
     }
@@ -1113,20 +1146,30 @@ function verifyTarget(rel, expected) {
 // Compare canonical JSONL records including metadata without materializing the chat.
 function chatSummary(file, prefix = Infinity) {
     const hash = createHash('sha256'),
+        body = createHash('sha256'),
         tail = [];
+    let lineNumber = 0;
     let pending = '',
         count = -1;
     const decoder = new TextDecoder('utf-8', { fatal: true });
     function line(s) {
-        requireValue(s.length <= limit, '单条消息过大');
-        const obj = JSON.parse(s);
+        lineNumber++;
+        if (!s.trim()) return;
+        requireValue(s.length <= limit, '聊天第 ' + lineNumber + ' 行过长');
+        let obj;
+        try {
+            obj = JSON.parse(s);
+        } catch {
+            throw Error('聊天第 ' + lineNumber + ' 行格式无效');
+        }
         requireValue(
             obj && typeof obj === 'object' && !Array.isArray(obj) && (count < 0 || typeof obj.mes === 'string'),
-            '聊天格式无效',
+            '聊天第 ' + lineNumber + ' 行格式无效',
         );
         count++;
         if (count <= prefix) hash.update(JSON.stringify(obj) + '\n');
-        if (count > 0) {
+        if (count > 0 || typeof obj.mes === 'string') {
+            body.update(JSON.stringify([obj.name ?? '', !!obj.is_user, !!obj.is_system, obj.mes]) + '\n');
             tail.push({ name: String(obj.name || '').slice(0, 40), mes: obj.mes.slice(0, 220) });
             if (tail.length > 3) tail.shift();
         }
@@ -1140,7 +1183,7 @@ function chatSummary(file, prefix = Infinity) {
     pending += decoder.decode();
     if (pending.trim()) line(pending);
     requireValue(count >= 0, '空聊天');
-    return { count, tail, prefix: hash.digest('hex') };
+    return { count, tail, prefix: hash.digest('hex'), bodyHash: body.digest('hex') };
 }
 function brief(rel, hash, prefix) {
     requireValue(rel.startsWith('chats/') && hash, '请选择聊天');
@@ -1165,12 +1208,16 @@ async function compareLarge(peer, b) {
 function sourceInfo(rel, hash) {
     const f = allowedFile(rel),
         stat = fs.statSync(f);
-    requireValue(stat.isFile() && stat.size > 0 && stat.size <= MAX_FILE, '文件为空或超过 512 MiB');
+    requireValue(stat.isFile() && stat.size > 0, '文件为空');
+    requireValue(stat.size <= MAX_FILE, '文件超过 512 MiB');
     const key = JSON.stringify([stat.size, stat.mtimeMs, stat.ctimeMs, stat.ino]);
     const row = cache.get(rel);
     if (row?.key !== key) {
         const value = { path: rel, size: stat.size, mtime: Math.round(stat.mtimeMs), hash: fileHash(f) };
-        if (rel.startsWith('chats/')) value.count = chatSummary(f).count;
+        if (rel.startsWith('chats/')) {
+            const { count, bodyHash } = chatSummary(f);
+            Object.assign(value, { count, bodyHash });
+        }
         cache.set(rel, { key, value });
     }
     const item = cache.get(rel).value;
@@ -1772,7 +1819,7 @@ async function start(user) {
     }
 }
 // Signed release counter, independent of the web extension version.
-const SERVICE_BUILD = 2;
+const SERVICE_BUILD = 3;
 const publisher = 'MCowBQYDK2VwAyEAri+CygUKY+WjVcTWqS6Xl5teo4b+HDSz5wU+Nq70Y0w=';
 const runningFile = fileURLToPath(import.meta.url);
 const runningDigest = digest(fs.readFileSync(runningFile, 'utf8').replace(/\r\n/g, '\n'));
@@ -2070,4 +2117,4 @@ export function exit() {
     server?.close();
     udp?.close();
 }
-// lan-chat-signature: GDMs2hAy1272o8qvu+dd3n2iGgIP5jcX2XxM2VHmBuh8RerVJZt7HY3nwfW5yi1CpT3CvKkyHs62NJwQh/AVCw==
+// lan-chat-signature: hdvd4G4heuSTkrRPPeBHwsIh+v5Hd2AAzJE4mZWspPny+s4jlrNmlsT6bnP1b6hKZdJu/pEdejoBxZrY6mwCAA==
