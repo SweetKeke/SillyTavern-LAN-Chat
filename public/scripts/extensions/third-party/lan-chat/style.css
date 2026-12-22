@@ -1466,3 +1466,95 @@ dialog.lc4[open] > nav > button {
 .lc-update-tip[hidden] {
     display: none;
 }
+.lc4 .lc-risk,
+.lc4 .lc-chat-diff {
+    display: grid;
+    gap: 10px;
+    grid-template-columns: minmax(0, 1fr);
+    overflow-wrap: anywhere;
+}
+.lc-risk p,
+.lc-chat-diff p,
+.lc-chat-diff .lc-pair {
+    white-space: pre-wrap;
+    margin: 4px 0 10px;
+}
+.lc-risk-list {
+    padding: 12px;
+    border-radius: 10px;
+    background: #f7edef;
+    max-height: 36dvh;
+    overflow: auto;
+}
+.lc-risk-actions {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+}
+.lc4 .lc-chat-diff {
+    padding: 12px 0;
+    border-block: 1px solid var(--hair);
+    margin: 12px 0;
+}
+.lc-chat-diff summary {
+    cursor: pointer;
+    font-weight: bold;
+    padding: 8px 0;
+}
+.lc-chat-diff details + details {
+    border-top: 1px solid var(--hair);
+}
+.lc4 .lc-chat-diff [hidden],
+.lc4 .card-note[hidden] {
+    display: none;
+}
+.lc4 .lc-chat-diff .lc-pair {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+@media (max-width: 760px) {
+    .lc4 .lc-chat-diff .lc-pair {
+        grid-template-columns: minmax(0, 1fr);
+    }
+}
+
+.lc4 .lc-links {
+    display: grid;
+    gap: 12px;
+    min-width: 0;
+    overflow-wrap: anywhere;
+    max-height: 65dvh;
+    overflow: auto;
+    padding: 2px 5px;
+}
+.lc4 .lc-links label:not([hidden]) {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    padding: 10px;
+    background: #ad809115;
+    border-radius: 10px;
+}
+.lc4 .lc-links label[hidden] {
+    display: none !important;
+}
+.lc4 .lc-links p {
+    margin: 0;
+    white-space: pre-wrap;
+}
+.lc4 .lc-links details p {
+    margin: 4px 0 10px;
+}
+.lc4 .lc-link-actions,
+.lc4 .lc-link-art {
+    display: flex;
+    justify-content: space-evenly;
+    gap: 12px;
+}
+.lc4 .lc-link-art img {
+    display: block;
+    width: 76px;
+    height: 76px;
+    object-fit: cover;
+    border-radius: 10px;
+}

@@ -122,6 +122,40 @@ if (process.argv[2]) {
             fs.writeFileSync(target, base);
             console.log('PASS dotted chat, phone overwrite, receiver notification, metadata-only, malformed line');
         }
+        {
+            const header = JSON.stringify({
+                    chat_metadata: { note: '已改', persona: 'user.png', world_info: '关联书' },
+                }),
+                text = '长'.repeat(500);
+            const file = path.join(rootB, rel);
+            fs.writeFileSync(
+                file,
+                [
+                    header,
+                    JSON.stringify({ mes: text + '尾', swipes: ['另一个回复'] }),
+                    ...Array.from({ length: 21 }, () => JSON.stringify({ mes: '更多' })),
+                ].join('\n'),
+            );
+            const info = await lookup(),
+                d = await a('chatDiff491', info);
+            assert.deepEqual((await a('catalog4', { peer })).other.items.find((x) => x.path === rel).bindings, {
+                persona: 'user.png',
+                world: '关联书',
+            });
+            assert.equal(d.total, 23, JSON.stringify(d).slice(0, 200));
+            assert.equal(d.rows.length, 20);
+            assert.equal(d.firstMessage, 1);
+            assert.match(d.rows[0].fields[0].key, /聊天设置/);
+            assert.equal(d.rows[1].fields[0].key, '正文');
+            assert.equal(d.rows[1].fields[1].key, '备选回复');
+            assert.equal(d.rows[2].only, 'remote');
+            assert.equal((await a('chatDiff491', { ...info, skip: 20 })).rows.length, 3);
+            fs.writeFileSync(file, base + '\r\n');
+            assert.ok((await a('chatDiff491', info)).error);
+            assert.equal((await a('chatDiff491', await lookup())).total, 0);
+            fs.writeFileSync(file, more);
+            console.log('PASS read-only chat details, pagination, extra, swipes, stale and newline-only');
+        }
         const info = await lookup();
         assert.equal((await a('transfer4', { ...info, mode: 'preview' })).state, 'ahead');
         assert.ok((await a('transfer4', { ...info, mode: 'auto' })).error);

@@ -406,6 +406,9 @@ function embedded(x, y) {
     }
 }
 export async function comparePanel({
+    approve = confirm,
+    onRead = () => {},
+    onIssue = () => {},
     one,
     a,
     foot,
@@ -433,6 +436,7 @@ export async function comparePanel({
     try {
         const { left, right } = await api(person ? 'personDetails44' : 'details43', request);
         if (!valid() || !panel.isConnected) return;
+        onRead();
         const x = readable(left.fields) ?? {},
             y = readable(right.fields) ?? {};
         if (card && modern) embedded(x, y);
@@ -570,7 +574,7 @@ export async function comparePanel({
             const value = stats.querySelector('input:checked')?.value;
             if (!value || busy || !valid() || fresh()) return;
             if (
-                !confirm(
+                !(await approve(
                     '将' +
                         (value === 'push' ? '本机' : other) +
                         '的' +
@@ -579,7 +583,7 @@ export async function comparePanel({
                         (value === 'push' ? other : '本机') +
                         '，只替换图片，其他设定保持不变。' +
                         (selected.size ? '尚未保存的字段选择将重置。' : ''),
-                )
+                ))
             )
                 return;
             busy = true;
@@ -823,7 +827,7 @@ export async function comparePanel({
                 (selected.size > 8 ? '等 ' + selected.size + ' 项' : '') +
                 (include ? '\n同时导入世界书《' + source().lorebook + '》' : '') +
                 '\n确认同步？';
-            if (!confirm(msg)) return;
+            if (!(await approve(msg, include ? link() : null)) || !valid()) return;
             busy = true;
             update();
             panel.inert = true;
@@ -853,6 +857,7 @@ export async function comparePanel({
             }
         }
     } catch (e) {
+        onIssue('详情无法完整读取，整份覆盖可能替换未核对的内容。');
         note.textContent = e.message + ' · 请重新检查或使用更多操作';
     }
 }

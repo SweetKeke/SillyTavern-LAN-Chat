@@ -1,7 +1,7 @@
-import { comparePanel } from './compare.mjs?v=4.9.0';
-import { installPreset, companion, portraits } from './assets.mjs?v=4.9.0';
-import { pages, commands, mount } from './guide.mjs?v=4.9.0';
-import { renderImports } from './sync.mjs?v=4.9.0';
+import { comparePanel } from './compare.mjs?v=4.9.1';
+import { installPreset, companion, portraits } from './assets.mjs?v=4.9.1';
+import { pages, commands, mount } from './guide.mjs?v=4.9.1';
+import { renderImports } from './sync.mjs?v=4.9.1';
 const el = (tag, text = '', cls = '') =>
     Object.assign(document.createElement(tag), { textContent: text, className: cls });
 const btn = (text, fn, cls = '') => Object.assign(el('button', text, cls), { type: 'button', onclick: fn });
@@ -171,6 +171,203 @@ export function dashboard({ api, context, peer, refresh }) {
         d.showModal();
         return d;
     }
+    function issues(row) {
+        if (!row) return [];
+        const reasons = [];
+        for (const [device, item] of [
+            [here, row.a],
+            [other, row.b],
+        ]) {
+            if (item?.artIssue)
+                reasons.push(
+                    device + ' · ' + item.artIssue + '。同步文字不会修复头像，新建时无图将使用默认头像。',
+                );
+        }
+        if (row.previewIssue) reasons.push(row.previewIssue);
+        if (row.detailIssue) reasons.push(row.detailIssue);
+        if (row.review) reasons.push('自动续聊未通过，手动覆盖可能丢失另一端的进度。');
+        if (row.extra) reasons.push('两端正文相同，覆盖会替换原有设置、备选回复等附加信息。');
+        if (row.a?.warning || row.b?.warning) reasons.push('文件存在异常，请核对后再同步。');
+        return reasons;
+    }
+    function report(row, message, field = 'previewIssue') {
+        if (!row || row.blocked) return;
+        row[field] = message;
+        if (row.statusNode?.isConnected) row.statusNode.textContent = status(row);
+        if (row.noteNode?.isConnected) {
+            row.noteNode.textContent = issues(row).join(' ');
+            row.noteNode.hidden = false;
+        }
+    }
+    async function inspectBeforeWrite(row) {
+        if (
+            !row ||
+            row.blocked ||
+            row.inspected ||
+            !bothUpdated ||
+            !(row.id === 'characters' || row.id === 'worlds' || (modern && row.id.startsWith('presets')))
+        )
+            return;
+        try {
+            await api('details43', args(row));
+            row.inspected = true;
+        } catch (e) {
+            if (
+                /校验失败|损坏|数据不完整|不是 PNG|无效的 PNG|无法识别角色卡|资源格式异常|已变化|不是有效|Unexpected token|JSON at position|invalid json/i.test(
+                    e.message,
+                )
+            ) {
+                row.blocked = true;
+                row.invalidReason = '文件无法验证，请先重新检查。';
+                throw Error(row.path + ' · ' + row.invalidReason);
+            }
+            report(row, '详情无法完整读取，整份覆盖可能替换未核对的内容。', 'detailIssue');
+        }
+    }
+    function riskDialog(message, items, batchMode = false) {
+        const risky = items.filter((r) => issues(r).length);
+        if (!risky.length) return Promise.resolve(confirm(message) ? 'all' : null);
+        return new Promise((resolve) => {
+            const box = el('div', '', 'lc-risk'),
+                d = panel('检测到异常', box);
+            let choice;
+            d.onclose = () => {
+                d.remove();
+                resolve(choice);
+            };
+            const pick = (v) => {
+                choice = v;
+                d.close();
+            };
+            box.append(el('p', message), el('b', risky.length + ' 项需要确认'));
+            const list = el('div', '', 'lc-risk-list');
+            for (const row of risky) list.append(el('b', row.path), el('p', issues(row).join('\n')));
+            const buttons = el('div', '', 'lc-risk-actions'),
+                cancel = btn('取消', () => pick(null));
+            buttons.append(cancel);
+            if (batchMode) {
+                const skip = btn(
+                    '跳过异常项（' + (items.length - risky.length) + ' 项可导入）',
+                    () => pick('skip'),
+                    'primary',
+                );
+                skip.disabled = risky.length === items.length;
+                buttons.append(skip);
+            }
+            buttons.append(btn(batchMode ? '仍导入全部' : '继续同步', () => pick('all')));
+            box.append(list, buttons);
+            (buttons.querySelector('.primary:not(:disabled)') ?? cancel).focus();
+        });
+    }
+    async function allowSave(row, message, book) {
+        const targets = book ? [row, book] : [row];
+        if (targets.some((r) => r.blocked)) {
+            notice('存在无法同步的文件，请重新核对');
+            return false;
+        }
+        const id = key,
+            n = token;
+        if (book) {
+            try {
+                await inspectBeforeWrite(book);
+            } catch (e) {
+                notice(e.message);
+                return false;
+            }
+        }
+        const choice = await riskDialog(message, targets);
+        return choice === 'all' && id === key && n === token && modal.open;
+    }
+    function chatDetails(container, row, n) {
+        const area = el('div', '', 'lc-chat-diff'),
+            summary = el('small', '按消息顺序比较，两端只读，不会覆盖聊天。'),
+            list = el('div');
+        let skip = 0;
+        const load = btn('逐条对比聊天', async () => {
+            load.disabled = true;
+            summary.textContent = '正在分块读取两端聊天，文件较大时需要一些时间…';
+            try {
+                const result = await api('chatDiff491', { ...args(row), skip });
+                if (n !== token || !modal.open) return;
+                if (!Array.isArray(result.rows)) throw Error('请更新本机同步服务并重启酒馆');
+                summary.textContent = result.total
+                    ? '共 ' +
+                      result.total +
+                      ' 处记录不同' +
+                      (result.firstMessage
+                          ? ' · 首条差异在第 ' + result.firstMessage + ' 条消息'
+                          : ' · 仅聊天头信息不同')
+                    : '逐条数据一致，仅文件格式、换行或字段顺序不同。';
+                for (const diff of result.rows) {
+                    const item = el('details');
+                    const direction = diff.only === 'local' ? '本机' : other;
+                    const title =
+                        (diff.index ? '第 ' + diff.index + ' 条' : '聊天头信息') +
+                        ' · ' +
+                        (diff.only
+                            ? '仅' + direction + '有'
+                            : diff.fields[0].key + (diff.total > 1 ? ' 等 ' + diff.total + ' 项' : ''));
+                    item.append(el('summary', title));
+                    item.open = !list.childElementCount || diff.index === result.firstMessage;
+                    if (diff.only) item.append(el('p', diff.text));
+                    else {
+                        for (const field of diff.fields) {
+                            item.append(
+                                el('b', field.key + (field.at > 1 ? ' · 第 ' + field.at + ' 个字符起不同' : '')),
+                            );
+                            const pair = el('div', '', 'lc-pair');
+                            for (const [device, value] of [
+                                ['本机', field.left],
+                                [other, field.right],
+                            ]) {
+                                const side = el('div');
+                                side.append(el('small', device));
+                                const otherValue = device === '本机' ? field.right : field.left;
+                                let start = 0,
+                                    end = 0;
+                                while (
+                                    start < Math.min(value.length, otherValue.length) &&
+                                    value[start] === otherValue[start]
+                                )
+                                    start++;
+                                while (
+                                    end < Math.min(value.length, otherValue.length) - start &&
+                                    value.at(-end - 1) === otherValue.at(-end - 1)
+                                )
+                                    end++;
+                                side.append(
+                                    value.slice(0, start),
+                                    el('mark', value.slice(start, value.length - end) || '∅'),
+                                    value.slice(value.length - end),
+                                );
+                                pair.append(side);
+                            }
+                            item.append(pair);
+                        }
+                        if (diff.total > diff.fields.length) item.append(el('small', '此条仅展示前 12 项差异。'));
+                    }
+                    list.append(item);
+                }
+                skip += result.rows.length;
+                load.textContent = '继续查看差异';
+                load.hidden = skip >= result.total;
+            } catch (e) {
+                if (n !== token) return;
+                summary.textContent = '无法完成逐条比较，请确认本机服务已更新。' + e.message;
+                report(row, '逐条比较失败，无法确认具体差异，覆盖前请核对原聊天。', 'detailIssue');
+            } finally {
+                load.disabled = false;
+            }
+        });
+        area.append(
+            summary,
+            list,
+            load,
+            el('small', '按序号核对，插入或删除可能使后续消息错位。长内容仅展示差异附近的片段。'),
+        );
+        container.append(area);
+    }
+
     function settings() {
         if (!key) return manage();
         const box = el('div'),
@@ -457,6 +654,7 @@ export function dashboard({ api, context, peer, refresh }) {
                 }
                 if (
                     !readOnly &&
+                    !issues(r).length &&
                     mode === 'auto' &&
                     r.a.hash === localStorage.getItem(base(r)) &&
                     r.b.count > r.a.count &&
@@ -467,6 +665,20 @@ export function dashboard({ api, context, peer, refresh }) {
                 ) {
                     try {
                         await watch();
+                        if (run !== seq || mode !== 'auto') return;
+                        const preview = await api(compatible ? 'preview41' : 'transfer4', {
+                            ...args(r),
+                            mode: 'preview',
+                        });
+                        if (preview.state !== 'ahead' || run !== seq || mode !== 'auto' || issues(r).length) {
+                            r.review = true;
+                            continue;
+                        }
+                        const plan = companion(rows, r, 'pull');
+                        if (plan.problem || !(await chatLinks(r, false, plan, true))) {
+                            r.review = true;
+                            continue;
+                        }
                         if (run !== seq || mode !== 'auto') return;
                         const result = await move(r, { ...args(r), mode: 'auto', baseline: r.a.hash });
                         if (run !== seq) return;
@@ -737,6 +949,7 @@ export function dashboard({ api, context, peer, refresh }) {
                 el('small', group ? subtitle(r) : r.path.split('/').pop().slice(0, -6)),
                 el('small', status(r)),
             );
+            r.statusNode = body.lastElementChild;
             b.append(body);
             line.append(b);
             list.append(line);
@@ -765,6 +978,9 @@ export function dashboard({ api, context, peer, refresh }) {
         return issues;
     }
     function status(r) {
+        if (r.blocked) return '无法同步 · ' + (r.invalidReason || problems(r)[0] || '无法核对');
+        if (r.previewIssue || r.detailIssue || r.review || r.a?.warning || r.b?.warning)
+            return '可同步 · 请先核对';
         if (r.extra) return '聊天正文相同 · 附加数据不同';
         if (r.id === 'personas' && !r.blocked && (r.a?.artIssue || r.b?.artIssue))
             return (r.same ? '设定相同' : !r.a ? '仅' + other : !r.b ? '仅' + here : '待对比') + ' · 头像异常';
@@ -797,7 +1013,11 @@ export function dashboard({ api, context, peer, refresh }) {
         img.alt = (remote ? other : '本机') + '卡面 · ' + name;
         img.loading = 'lazy';
         img.title = remote ? other + ' · ' + name : '本机 · ' + name;
-        img.onerror = () => img.replaceWith(el('span', name.slice(0, 1), 'monogram'));
+        img.onerror = () => {
+            if (item && img.isConnected)
+                report(item, '图片预览失败，无法确认头像显示效果。传输原图后可能仍无法显示。');
+            img.replaceWith(el('span', name.slice(0, 1), 'monogram'));
+        };
         parent.append(img);
         if (remote) {
             if (!canPreview || !item?.b?.hash) {
@@ -845,12 +1065,38 @@ export function dashboard({ api, context, peer, refresh }) {
                 btn(
                     '导入所选 ' + picked.size + ' 项',
                     async () => {
-                        if (!confirm('导入所选资源并备份同名文件？')) return;
-                        const items = [...picked],
-                            id = key,
+                        const id = key,
+                            run = seq,
+                            selected = [...picked],
                             errors = [];
+                        if (streaming || pending || !selected.length) return;
+                        try {
+                            for (const row of selected) {
+                                if (id !== key || run !== seq) return;
+                                await inspectBeforeWrite(row);
+                            }
+                        } catch (e) {
+                            notice(e.message);
+                            return;
+                        }
+                        if (id !== key || run !== seq) return;
+                        const choice = await riskDialog(
+                            '导入所选 ' + selected.length + ' 项资源到本机，同名文件将先备份再覆盖。',
+                            selected,
+                            true,
+                        );
+                        if (!choice || id !== key || run !== seq || !modal.open) return;
+                        const items = selected.filter(
+                            (r) => !r.blocked && (choice === 'all' || !issues(r).length),
+                        );
+                        const approved = new Map(items.map((r) => [r, issues(r).join()]));
+                        let skipped = selected.length - items.length;
                         for (const r of items) {
-                            if (id !== key) break;
+                            if (id !== key || run !== seq) break;
+                            if (issues(r).join() !== approved.get(r)) {
+                                skipped++;
+                                continue;
+                            }
                             try {
                                 await move(r, { ...args(r), mode: 'pull', confirm: true });
                             } catch (e) {
@@ -858,7 +1104,7 @@ export function dashboard({ api, context, peer, refresh }) {
                             }
                         }
                         await check(false);
-                        if (errors.length) notice(errors.join(' · '));
+                        if (errors.length || skipped) notice('已跳过 ' + skipped + ' 项 · ' + errors.join(' · '));
                     },
                     'batch',
                 ),
@@ -881,6 +1127,7 @@ export function dashboard({ api, context, peer, refresh }) {
         hero.append(title);
         a.append(hero);
         if (r.blocked) {
+            title.append(el('b', '无法同步'));
             for (const issue of problems(r)) a.append(el('p', issue, 'card-note'));
             a.append(el('small', r.path));
             if (person)
@@ -901,14 +1148,25 @@ export function dashboard({ api, context, peer, refresh }) {
             stats.classList.add('card-stats');
         }
         a.append(stats);
+        r.noteNode = el('p', issues(r).join(' '), 'card-note');
+        r.noteNode.hidden = !issues(r).length;
+        a.append(r.noteNode);
         if (group === 1 && r.b && !canPreview)
             a.append(el('small', '远端预览需要两端更新同步服务至 4.2 并重启酒馆。'));
         if (r.id === 'presets' && !hasRefresh) a.append(el('small', '当前服务版本需要刷新网页才能看到新预设。'));
         let state = 'resource';
         if (chat) {
-            const data = r.same
-                ? { state: 'same', left: [], right: [] }
-                : await api(compatible ? 'preview41' : 'transfer4', { ...args(r), mode: 'preview' });
+            let data = { state: 'same', left: [], right: [] };
+            if (!r.same) {
+                try {
+                    data = await api(compatible ? 'preview41' : 'transfer4', { ...args(r), mode: 'preview' });
+                } catch (e) {
+                    if (n !== token) return;
+                    if (!compatible || /变化|校验|无效|格式|损坏|不存在/.test(e.message)) throw e;
+                    report(r, '最近消息预览失败，无法确定聊天进度。建议另存为新聊天。');
+                    data = { state: 'unknown', left: [], right: [] };
+                }
+            }
             if (n !== token) return;
             state = r.extra ? 'extra' : data.state;
             if (r.extra)
@@ -943,6 +1201,7 @@ export function dashboard({ api, context, peer, refresh }) {
             const sub = $('.selected small:last-child');
             if (sub) sub.textContent = status(r);
             title.append(el('b', r.same ? '已同步' : status(r)));
+            if (!r.same && r.a && r.b && compatible) chatDetails(a, r, n);
             for (const [name, lines] of [
                 ['本机', data.left],
                 [other, data.right],
@@ -980,6 +1239,11 @@ export function dashboard({ api, context, peer, refresh }) {
                     );
                 if (!stats.classList.contains('card-stats')) full.unshift(stats);
                 await comparePanel({
+                    approve: (msg, book) => allowSave(r, msg, book),
+                    onRead: () => {
+                        r.inspected = true;
+                    },
+                    onIssue: (message) => report(r, message, 'detailIssue'),
                     one,
                     person,
                     modern,
@@ -1075,6 +1339,171 @@ export function dashboard({ api, context, peer, refresh }) {
             );
         });
     }
+    const personFields = {
+        name: '名称',
+        title: '备注',
+        description: '人设描述',
+        position: '插入位置',
+        depth: '深度',
+        role: '角色',
+        lorebook: '关联世界书',
+    };
+    async function chatLinks(r, push, plan, automatic = false) {
+        const source = push ? 'a' : 'b',
+            dest = push ? 'b' : 'a',
+            to = push ? other : '本机';
+        const peer = key,
+            catalog = rows,
+            refs = r[source].bindings;
+        const box = el('div', '', 'lc-links'),
+            books = new Map(),
+            choices = [];
+        const warn = (text) => box.append(el('p', text, 'card-note'));
+        function book(name, owner, dependency) {
+            if (!name || typeof name !== 'string') return;
+            if (!books.has(name)) books.set(name, []);
+            books.get(name).push({ owner, dependency });
+        }
+        function option(row, text, checked, enabled = true) {
+            const label = el('label'),
+                input = el('input');
+            input.type = 'checkbox';
+            input.checked = checked;
+            input.disabled = !enabled;
+            label.append(input, el('span', text));
+            box.append(label);
+            choices.push({ row, input });
+            return input;
+        }
+        if (!refs) warn('来源端未提供聊天绑定信息。继续将跳过人设检测。请更新来源端同步服务并重启酒馆。');
+        if (refs?.invalid) warn('聊天绑定信息格式异常，部分关联资源无法核对。');
+        book(refs?.world, '聊天');
+        const card = catalog.find((x) => x.path === 'characters/' + r.path.split('/')[1] + '.png');
+        if (card?.[source] && bothUpdated && !card.blocked) {
+            try {
+                const data = await api('details43', args(card));
+                book(data[push ? 'left' : 'right'].fields['ext.world'], '角色卡');
+                if (plan.card) card.inspected = true;
+            } catch {
+                warn('未能核对角色卡关联的世界书。');
+            }
+        } else if (card?.[source] && refs) warn('当前无法核对角色卡关联的世界书。');
+        const id = refs?.persona;
+        if (id) {
+            const row = catalog.find((x) => x.path === 'personas/' + id);
+            if (personError || !modern || row?.blocked || !row?.[source] || !/^[^/\\]+\.png$/i.test(id)) {
+                warn('无法读取绑定的人设「' + id + '」，继续后绑定可能失效。请在用户设定中核对。');
+            } else {
+                const from = row[source],
+                    target = row[dest];
+                const { left, right } = await api('personDetails44', { peer, a: row.a, b: row.b });
+                const src = push ? left : right;
+                let choice;
+                if (!row.same) {
+                    const sameName =
+                        !target && catalog.some((x) => x.id === 'personas' && x[dest]?.name === from.name);
+                    const canArt = !!from.art && (!target || !!target.art || target.missingArt);
+                    choice = option(
+                        row,
+                        (target ? '覆盖' + to + '的人设' : '同时传输人设') +
+                            '「' +
+                            from.name +
+                            '」' +
+                            (canArt ? '及头像' : '（仅文字）'),
+                        !target && canArt,
+                    );
+                    box.append(
+                        el(
+                            'small',
+                            id +
+                                ' · ' +
+                                (target
+                                    ? '不勾选将保留' + to + '的「' + target.name + '」。'
+                                    : '不勾选可能导致聊天解除人设绑定。'),
+                        ),
+                    );
+                    if (sameName) warn('发现同名但头像文件名不同的人设。勾选会另建一份，保留原人设。');
+                    if (!canArt)
+                        warn(
+                            target
+                                ? '头像无法安全同步，将保留接收端头像。'
+                                : '头像无法读取，新建时将使用默认头像。',
+                        );
+                    if (target) {
+                        const details = el('details');
+                        details.append(el('summary', '查看人设差异'));
+                        for (const [k, label] of Object.entries(personFields)) {
+                            const l = left.fields[k],
+                                rr = right.fields[k];
+                            if (l !== rr)
+                                details.append(
+                                    el('b', label),
+                                    el('p', '本机 · ' + (l ?? '无')),
+                                    el('p', other + ' · ' + (rr ?? '无')),
+                                );
+                        }
+                        if (from.art !== target.art) {
+                            const pics = el('div', '', 'lc-link-art');
+                            for (const side of ['a', 'b']) {
+                                const part = el('div');
+                                part.append(el('small', side === 'a' ? '本机' : other));
+                                avatar(part, row, side);
+                                pics.append(part);
+                            }
+                            details.append(pics);
+                        }
+                        box.append(details);
+                    }
+                } else if (from.artIssue) warn('两端人设头像存在异常，请核对聊天绑定。');
+                book(src.fields.lorebook, '人设', choice);
+            }
+        }
+        if (peer !== key || catalog !== rows) throw Error('设备或清单已变化，请重新选择');
+
+        for (const [name, owners] of books) {
+            const row = catalog.find((x) => x.path === 'worlds/' + name + '.json');
+            if (row?.same || (row?.[dest] && !row[source])) continue;
+            const label = owners.map((o) => o.owner).join('、') + '关联世界书《' + name + '》';
+            if (!row?.[source] || row.blocked) {
+                warn(label + '无法传输，请检查文件。');
+                continue;
+            }
+            const input = option(row, (row[dest] ? '覆盖' + to + '的' : '同时传输') + label, !row[dest]);
+            const update = () => {
+                input.disabled = !owners.some((o) => !o.dependency || o.dependency.checked);
+                input.parentNode.hidden = input.disabled;
+            };
+            for (const { dependency } of owners) dependency?.addEventListener('change', update);
+            update();
+        }
+        if (!box.childElementCount) return [];
+        if (plan.card) box.prepend(el('b', '必需 · 角色卡 ' + plan.card.path.slice(11)));
+        if (automatic) return null;
+        return new Promise((resolve) => {
+            const dialog = panel('聊天关联资源 · ' + to, box);
+            let selected;
+            dialog.onclose = () => {
+                dialog.remove();
+                resolve(selected);
+            };
+            const actions = el('div', '', 'lc-link-actions');
+            actions.append(
+                btn('取消', () => dialog.close()),
+                btn(
+                    '继续同步',
+                    () => {
+                        selected = choices
+                            .filter(({ input }) => input.checked && !input.disabled)
+                            .map((x) => x.row);
+                        dialog.close();
+                    },
+                    'primary',
+                ),
+            );
+            box.append(el('small', '先保存所选资源，再同步聊天。覆盖前自动备份。'), actions);
+        });
+    }
+
     async function act(r, m) {
         const originalKey = key;
         const plan = companion(rows, r, m);
@@ -1082,7 +1511,7 @@ export function dashboard({ api, context, peer, refresh }) {
         const prefix = plan.card
             ? '接收端缺少角色卡，将先传完整 PNG：' + plan.card.path.split('/')[1] + '\n'
             : plan.different
-              ? '同名角色卡内容不同，将保留接收端原卡，仅传聊天。\n'
+              ? '同名角色卡内容不同，将保留接收端原卡。\n'
               : '';
         if (r.id === 'chats' && r.a && r.b) {
             m = await chatChoice(r, m, prefix);
@@ -1100,27 +1529,75 @@ export function dashboard({ api, context, peer, refresh }) {
             )
         )
             return;
+        const push = m.startsWith('push'),
+            direction = push ? 'push' : 'pull',
+            catalog = rows;
+        if (originalKey !== key || !catalog.includes(r)) return;
+        const links = r.id === 'chats' ? await chatLinks(r, push, plan) : [];
+        if (!links || originalKey !== key || catalog !== rows) return;
+        const affected = [r, plan.card, ...links].filter(Boolean);
+        for (const row of affected) await inspectBeforeWrite(row);
+        if (originalKey !== key) return;
+        if (affected.some((x) => x.blocked)) throw Error('存在无法同步的文件');
+        if (
+            affected.some((x) => issues(x).length) &&
+            (await riskDialog('请核对异常影响。覆盖前会备份接收端已有文件。', affected)) !== 'all'
+        )
+            return;
+        if (key !== originalKey || !modal.open) return;
         const request = args(r);
         await watch();
         if (key !== request.peer) throw Error('设备已切换，请重新选择');
-        if (plan.card) {
-            const direction = m.startsWith('push') ? 'push' : 'pull';
-            await move(plan.card, { ...args(plan.card), mode: direction, confirm: true });
-            if (key !== request.peer) throw Error('已传角色卡，设备已切换，聊天未传输');
-        }
+        const saved = [];
+        const verify = () => {
+            if (key !== originalKey || catalog !== rows || !modal.open)
+                throw Error('设备或清单已变化，已停止同步');
+        };
         let result;
         try {
+            for (const row of [
+                ...links.filter((x) => x.id === 'worlds'),
+                plan.card,
+                ...links.filter((x) => x.id === 'personas'),
+            ].filter(Boolean)) {
+                verify();
+                if (row.id === 'personas') {
+                    const from = push ? row.a : row.b,
+                        target = push ? row.b : row.a;
+                    const picture = !!from.art && (!target || !!target.art || target.missingArt);
+                    const person = await api('personSave44', {
+                        peer: originalKey,
+                        a: row.a,
+                        b: row.b,
+                        mode: direction,
+                        confirm: true,
+                        keys: Object.keys(personFields),
+                        picture,
+                    });
+                    saved.push(person.rel);
+                    if (!push) await syncPeople([person.rel]);
+                } else {
+                    await move(row, { ...args(row), mode: direction, confirm: true });
+                    saved.push(row.path);
+                }
+            }
+            verify();
             result = await move(r, { ...request, mode: m, confirm: true });
         } catch (e) {
-            if (plan.card) {
-                await check(false);
-                throw Error('角色卡已保存，聊天未确认完成：' + e.message);
+            if (saved.length) {
+                if (key === originalKey) await check(false, true);
+                throw Error('已保存 ' + saved.join('、') + '。聊天未确认完成：' + e.message);
             }
             throw e;
         }
         if (key !== request.peer) return;
-        await check(false);
-        notice((plan.card ? 'PNG 与聊天 · ' : '') + result.message + ' · ' + result.rel);
+        await check(false, true);
+        notice(
+            (saved.length ? '已同步 ' + saved.length + ' 项关联资源 · ' : '') +
+                result.message +
+                ' · ' +
+                result.rel,
+        );
         if (r.id === 'chats' && !m.startsWith('push')) {
             try {
                 const name = r.path.split('/')[1] + '.png';

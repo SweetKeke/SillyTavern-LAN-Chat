@@ -62,7 +62,7 @@ const tick = () => new Promise((r) => setTimeout(r, 20)),
     q = (s) => document.querySelector(s);
 await tick();
 assert.equal(q('#extensions_settings .inline-drawer-content button').textContent, '使用教程');
-assert.match(q('.lc-log').textContent, /4.9.0/);
+assert.match(q('.lc-log').textContent, /4.9.1/);
 q('.lc-log button').click();
 q('.lc-launch').click();
 await tick();
@@ -208,6 +208,9 @@ q('nav button').click();
 await tick();
 assert.match(q('footer .primary').textContent, /PNG/);
 q('footer .primary').click();
+await tick();
+assert.match(q('.lc-links').textContent, /未提供聊天绑定/);
+q('.lc-links .primary').click();
 await tick();
 assert.deepEqual(operations, [card.path, item.path]);
 assert.match(promptText, /Card.png/);
@@ -454,6 +457,15 @@ console.log('PASS local portrait preferred on both devices, comparison and missi
     q('.lc-pick input').click();
     q('.lc-save-art').click();
     await tick();
+    assert.equal(calls.length, 2);
+    assert.match(q('.lc-risk').textContent, /缺少头像/);
+    q('.lc-risk-actions button').click();
+    await tick();
+    assert.equal(calls.length, 2);
+    q('.lc-save-art').click();
+    await tick();
+    q('.lc-risk-actions button:last-child').click();
+    await tick();
     assert.deepEqual(calls.at(-1).keys, []);
     assert.equal(calls.at(-1).mode, 'pull');
     assert.equal(calls.at(-1).picture, true);
@@ -486,6 +498,148 @@ console.log('PASS local portrait preferred on both devices, comparison and missi
         }
         console.log('PASS separate preset, theme and remaining categories');
     }
+    {
+        const sent = [];
+        const files = ['ok', 'risk'].map((name) => ({
+            path: 'themes/' + name + '.json',
+            id: 'themes',
+            hash: name,
+            size: 200,
+            warning: name === 'risk',
+        }));
+        let chat = false;
+        globalThis.fetch = async (_, req) => {
+            const x = JSON.parse(req.body);
+            if (x.op === 'catalog4')
+                return Response.json({
+                    local: { chunkSize: 5242880, items: chat ? [item] : [] },
+                    other: { chunkSize: 5242880, items: chat ? [{ ...item, hash: 'other' }] : files },
+                });
+            if (x.op === 'preview41') return Response.json({ state: 'fork', left: [], right: [] });
+            if (x.op === 'chatDiff491')
+                return Response.json({
+                    total: 1,
+                    firstMessage: 1,
+                    rows: [
+                        {
+                            index: 1,
+                            total: 1,
+                            fields: [{ key: '正文', left: '今天', right: '明天<script>', at: 1 }],
+                        },
+                    ],
+                });
+            if (x.op === 'step41') {
+                sent.push(x.rel);
+                return Response.json({ rel: x.rel, offset: x.size, size: x.size });
+            }
+            return Response.json({});
+        };
+        q('.check').click();
+        await tick();
+        q('nav button:nth-child(6)').click();
+        await tick();
+        for (const cb of document.querySelectorAll('aside .row input')) cb.click();
+        q('footer .batch').click();
+        await tick();
+        assert.match(q('.lc-risk').textContent, /risk.json/);
+        q('.lc-risk-actions button').click();
+        await tick();
+        assert.deepEqual(sent, []);
+        q('footer .batch').click();
+        await tick();
+        q('.lc-risk-actions .primary').click();
+        await tick();
+        assert.deepEqual(sent, ['themes/ok.json']);
+        chat = true;
+        q('.check').click();
+        await tick();
+        q('nav button').click();
+        await tick();
+        q('.lc-chat-diff button').click();
+        await tick();
+        assert.match(q('.lc-chat-diff').textContent, /第 1 条/);
+        assert(!q('.lc-chat-diff script'));
+        assert.deepEqual(sent, ['themes/ok.json']);
+        console.log('PASS warnings cancel, batch skip and read-only chat diff');
+    }
+    {
+        const person = { id: 'personas', path: 'personas/p.png', name: '同名', art: 'img', hash: 'p' };
+        const world = { id: 'worlds', path: 'worlds/甲.json', size: 200, hash: 'w' };
+        const source = [card, person, world, { ...item, bindings: { persona: 'p.png', world: '甲' }, size: 50 }];
+        let reverse = false,
+            conflict = false,
+            fail = false;
+        const writes = [];
+        globalThis.fetch = async (_, req) => {
+            const x = JSON.parse(req.body);
+            const catalog = (items) => ({ items, details43: true, features44: true, chunkSize: 5242880 });
+            const dest = [card, conflict ? { ...person, hash: 'q' } : { ...person, path: 'personas/other.png' }];
+            if (x.op === 'catalog4')
+                return Response.json({
+                    local: catalog(reverse ? dest : source),
+                    other: catalog(reverse ? source : dest),
+                });
+            if (x.op === 'preview41')
+                return Response.json({ state: reverse ? 'receive' : 'send', left: [], right: [] });
+            if (x.op === 'details43')
+                return Response.json({
+                    left: { fields: { 'ext.world': '甲' } },
+                    right: { fields: { 'ext.world': '甲' } },
+                });
+            if (x.op === 'personDetails44')
+                return Response.json({
+                    left: { fields: { description: '电脑', lorebook: '甲' } },
+                    right: { fields: { description: '手机', lorebook: '甲' } },
+                });
+            if (x.op === 'step41') {
+                writes.push(x.rel);
+                return Response.json({ rel: x.rel, offset: x.size, size: x.size, message: '已保存' });
+            }
+            if (x.op === 'personSave44') {
+                writes.push([x.mode, x.picture]);
+                if (fail) throw Error('保存失败');
+                return Response.json({ rel: person.path });
+            }
+            return Response.json({});
+        };
+        const begin = async () => {
+            q('.check').click();
+            await tick();
+            q('nav button').click();
+            await tick();
+            q('footer .primary').click();
+            await tick();
+            assert(q('.lc-links'), q('article').textContent);
+        };
+        await begin();
+        assert.match(q('.lc-links').textContent, /同名但/);
+        assert.equal(document.querySelectorAll('.lc-links input').length, 2);
+        q('.lc-link-actions button').click();
+        await tick();
+        assert.deepEqual(writes, []);
+        await begin();
+        q('.lc-links .primary').click();
+        await tick();
+        assert.deepEqual(writes, [world.path, ['push', true], item.path]);
+        writes.length = 0;
+        reverse = true;
+        conflict = true;
+        await begin();
+        assert.equal(q('.lc-links input').checked, false);
+        assert.match(q('.lc-links details').textContent, /电脑.*手机/);
+        q('.lc-links .primary').click();
+        await tick();
+        assert.deepEqual(writes, [world.path, item.path]);
+        writes.length = 0;
+        fail = true;
+        await begin();
+        q('.lc-links input').click();
+        q('.lc-links .primary').click();
+        await tick();
+        assert.deepEqual(writes, [world.path, ['pull', true]]);
+        console.log('PASS linked persona, cancel, same-name isolation, dedup, conflict default, stop on failure');
+    }
+
     const { watchUpdates } = await import('./public/scripts/extensions/third-party/lan-chat/index.js');
     document.body.insertAdjacentHTML(
         'beforeend',

@@ -1191,6 +1191,7 @@ function verifyTarget(rel, expected) {
 }
 // Compare canonical JSONL records including metadata without materializing the chat.
 function chatSummary(file, prefix = Infinity) {
+    const bindings = {};
     const hash = createHash('sha256'),
         body = createHash('sha256'),
         tail = [];
@@ -1213,6 +1214,19 @@ function chatSummary(file, prefix = Infinity) {
             '聊天第 ' + lineNumber + ' 行格式无效',
         );
         count++;
+        if (!count && obj.chat_metadata != null) {
+            if (!plain(obj.chat_metadata)) bindings.invalid = true;
+            for (const [field, key] of [
+                ['persona', 'persona'],
+                ['world_info', 'world'],
+            ]) {
+                const value = obj.chat_metadata[field];
+                if (value == null || value === '') continue;
+                if (typeof value === 'string' && value.length <= 255 && !/[/\\\x00-\x1f]/.test(value))
+                    bindings[key] = value;
+                else bindings.invalid = true;
+            }
+        }
         if (count <= prefix) hash.update(JSON.stringify(obj) + '\n');
         if (count > 0 || typeof obj.mes === 'string') {
             body.update(JSON.stringify([obj.name ?? '', !!obj.is_user, !!obj.is_system, obj.mes]) + '\n');
@@ -1229,8 +1243,157 @@ function chatSummary(file, prefix = Infinity) {
     pending += decoder.decode();
     if (pending.trim()) line(pending);
     requireValue(count >= 0, '空聊天');
-    return { count, tail, prefix: hash.digest('hex'), bodyHash: body.digest('hex') };
+    return { count, tail, bindings, prefix: hash.digest('hex'), bodyHash: body.digest('hex') };
 }
+// Read only on explicit request. Keep a single network block and two current records.
+async function* peerChatBlocks(peer, rel, hash) {
+    let offset = 0,
+        size;
+    const checksum = createHash('sha256');
+    do {
+        const part = await call(currentPeer(peer), { op: 'read41', rel, hash, offset });
+        size ??= part.size;
+        requireValue(
+            Number.isSafeInteger(size) &&
+                size > 0 &&
+                size <= MAX_FILE &&
+                size === part.size &&
+                part.offset === offset,
+            '对端文件已变化',
+        );
+        const data = Buffer.from(part.data, 'base64');
+        requireValue(
+            data.length === Math.min(BLOCK, size - offset) && digest(data) === part.sum,
+            '读取聊天时分块校验失败',
+        );
+        checksum.update(data);
+        offset += data.length;
+        yield data;
+    } while (offset < size);
+    requireValue(checksum.digest('hex') === hash, '对端聊天已变化，请重新检查');
+}
+async function* chatRecords(chunks) {
+    const decoder = new TextDecoder('utf-8', { fatal: true });
+    let rest = '';
+    for await (const chunk of chunks) {
+        const rows = (rest + decoder.decode(chunk, { stream: true })).split('\n');
+        rest = rows.pop();
+        requireValue(rest.length <= limit, '聊天行过长');
+        for (const row of rows) {
+            requireValue(row.length <= limit, '聊天行过长');
+            if (row.trim()) yield JSON.parse(row);
+        }
+    }
+    rest += decoder.decode();
+    if (rest.trim()) yield JSON.parse(rest);
+}
+function recordDiff(a, b, index) {
+    const labels = {
+        mes: '正文',
+        name: '发言人',
+        is_user: '用户身份',
+        is_system: '系统消息',
+        swipes: '备选回复',
+        swipe_id: '当前回复序号',
+        swipe_info: '备选回复信息',
+        send_date: '发送时间',
+        chat_metadata: '聊天设置',
+        extra: '附加信息',
+        create_date: '创建时间',
+        gen_started: '生成开始时间',
+        gen_finished: '生成结束时间',
+    };
+    const fields = [];
+    let total = 0;
+    function visit(x, y, key, depth) {
+        if (x === y) return;
+        if (
+            depth < 5 &&
+            x &&
+            y &&
+            typeof x === 'object' &&
+            typeof y === 'object' &&
+            Array.isArray(x) === Array.isArray(y)
+        ) {
+            const keys = new Set([...Object.keys(x), ...Object.keys(y)]);
+            if (!depth && keys.delete('mes')) visit(x.mes, y.mes, '正文', 1);
+            for (const k of keys) {
+                const part = Array.isArray(x)
+                    ? '第 ' + (Number(k) + 1) + ' 项'
+                    : Object.hasOwn(labels, k)
+                      ? labels[k]
+                      : k.slice(0, 70);
+                visit(
+                    Object.hasOwn(x, k) ? x[k] : undefined,
+                    Object.hasOwn(y, k) ? y[k] : undefined,
+                    key ? key + ' · ' + part : part,
+                    depth + 1,
+                );
+            }
+            return;
+        }
+        const str = (v) => (v === undefined ? '（无）' : typeof v === 'string' ? v : JSON.stringify(v));
+        const l = str(x),
+            r = str(y);
+        if (l === r && typeof x === typeof y) return;
+        if (++total > 12) return;
+        let i = 0;
+        while (i < Math.min(l.length, r.length) && l[i] === r[i]) i++;
+        const start = Math.max(0, i - 75);
+        function excerpt(text) {
+            return (start ? '…' : '') + text.slice(start, start + 250) + (text.length > start + 250 ? '…' : '');
+        }
+        fields.push({ key, left: excerpt(l), right: excerpt(r), at: i + 1 });
+    }
+    if (!a || !b) {
+        const v = a ?? b;
+        return {
+            index,
+            only: a ? 'local' : 'remote',
+            text: String(v.name || '').slice(0, 60) + ' ' + String(v.mes ?? '').slice(0, 240),
+        };
+    }
+    visit(a, b, '', 0);
+    return total ? { index, fields, total } : null;
+}
+async function chatDifferences(peer, { rel, mine, theirs, skip = 0 }) {
+    requireValue(
+        typeof rel === 'string' &&
+            rel.startsWith('chats/') &&
+            rel.endsWith('.jsonl') &&
+            mine &&
+            theirs &&
+            Number.isSafeInteger(skip) &&
+            skip >= 0,
+        '请选择两端都有的聊天',
+    );
+    const file = verifyTarget(rel, mine),
+        left = chatRecords(blocks(file)),
+        right = chatRecords(peerChatBlocks(peer, rel, theirs));
+    let index = 0,
+        total = 0,
+        firstMessage;
+    const rows = [];
+    try {
+        for (;;) {
+            const x = await left.next(),
+                y = await right.next();
+            if (x.done && y.done) break;
+            const diff = recordDiff(x.value, y.value, index);
+            if (diff) {
+                if (index > 0) firstMessage ??= index;
+                if (total++ >= skip && rows.length < 20) rows.push(diff);
+            }
+            index++;
+        }
+    } finally {
+        await left.return();
+        await right.return();
+    }
+    verifyTarget(rel, mine);
+    return { rows, total, firstMessage };
+}
+
 function brief(rel, hash, prefix) {
     requireValue(rel.startsWith('chats/') && hash, '请选择聊天');
     return chatSummary(verifyTarget(rel, hash), prefix);
@@ -1261,8 +1424,8 @@ function sourceInfo(rel, hash) {
     if (row?.key !== key) {
         const value = { path: rel, size: stat.size, mtime: Math.round(stat.mtimeMs), hash: fileHash(f) };
         if (rel.startsWith('chats/')) {
-            const { count, bodyHash } = chatSummary(f);
-            Object.assign(value, { count, bodyHash });
+            const { count, bodyHash, bindings } = chatSummary(f);
+            Object.assign(value, { count, bodyHash, bindings });
         }
         cache.set(rel, { key, value });
     }
@@ -1865,7 +2028,7 @@ async function start(user) {
     }
 }
 // Signed release counter, independent of the web extension version.
-const SERVICE_BUILD = 4;
+const SERVICE_BUILD = 5;
 const publisher = 'MCowBQYDK2VwAyEAri+CygUKY+WjVcTWqS6Xl5teo4b+HDSz5wU+Nq70Y0w=';
 const runningFile = fileURLToPath(import.meta.url);
 const runningDigest = digest(fs.readFileSync(runningFile, 'utf8').replace(/\r\n/g, '\n'));
@@ -2071,6 +2234,9 @@ export function init(router) {
                 case 'step41':
                     result = await step(currentPeer(peer), b);
                     break;
+                case 'chatDiff491':
+                    result = await chatDifferences(currentPeer(peer), b);
+                    break;
                 case 'preview41':
                     result = await compareLarge(currentPeer(peer), b);
                     break;
@@ -2163,4 +2329,4 @@ export function exit() {
     server?.close();
     udp?.close();
 }
-// lan-chat-signature: gn2EnYKgkKVC4oZKBIn6V/hEsxO+r9CVEHykeVQGmrYtSxU67LMLWS2rAMGpouQi6b6DJ7kQU020JgeNsTa8Dg==
+// lan-chat-signature: VnFpd83OwU2AZCuhpNgY6IAW6xcAcgyeWxR6zJQcAs16fFUKiNDS5w7a1rg0QqOXRMPeo/kfG7a1gUCXt6RYAw==
