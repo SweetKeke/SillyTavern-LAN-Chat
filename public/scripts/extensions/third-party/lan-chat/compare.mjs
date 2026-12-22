@@ -538,9 +538,16 @@ export async function comparePanel({
             pictures = [],
             saveImage = button('保存' + art, saveArt, 'primary lc-save-art');
         saveImage.disabled = true;
-        const separate = stats && !one && diff.includes('@art') && x['@art'] && y['@art'];
+        if (person && stats)
+            for (const [i, item] of [left, right].entries()) {
+                if (item.artIssue)
+                    stats.children[i].append(el('small', item.artIssue + '。仍可同步文字和世界书绑定。'));
+            }
+        const fill = person && ((left.missingArt && right.art) || (right.missingArt && left.art));
+        const separate = stats && !one && diff.includes('@art') && ((x['@art'] && y['@art']) || fill);
         if (separate) {
             [...stats.children].forEach((box, i) => {
+                if (fill && !(i ? right : left).art) return;
                 const radio = el('input'),
                     line = el('label', '', 'lc-pick');
                 radio.type = 'radio';
@@ -556,6 +563,7 @@ export async function comparePanel({
                 };
                 pictures.push(line);
             });
+            if (fill) saveImage.textContent = '补全' + (left.missingArt ? '本机' : other) + '头像';
             panel.append(saveImage);
         }
         async function saveArt() {
@@ -634,6 +642,14 @@ export async function comparePanel({
                         choose(mode, true);
                     }),
                 );
+            if (fresh() && source()['@art'])
+                extras.append(
+                    checkbox('一并传输头像', selected.has('@art'), (v) => {
+                        if (v) selected.add('@art');
+                        else selected.delete('@art');
+                        update();
+                    }),
+                );
             if (person && source().lorebook) {
                 const r = link(),
                     title = '《' + source().lorebook + '》';
@@ -665,8 +681,10 @@ export async function comparePanel({
                 ? '按编号匹配。勾选后同步完整条目，请核对标题。'
                 : person
                   ? fresh()
-                      ? '新建时需要头像和名称。未勾选的字段使用默认值。'
-                      : '保留接收端的角色及聊天绑定。'
+                      ? source()['@art']
+                          ? '取消勾选头像时使用酒馆默认头像。'
+                          : '来源头像不可用，新建时使用酒馆默认头像。'
+                      : '只同步所选设定，保留接收端头像、角色及聊天绑定。'
                   : card
                     ? '仅替换所选字段。列表整组替换，内嵌世界书按编号选择。'
                     : '仅替换所选参数。提示词列表和顺序分别整组替换。';
@@ -797,7 +815,9 @@ export async function comparePanel({
                 to +
                 destName +
                 '\n' +
-                (fresh() ? '新建用户设定' : request.rel.split('/').pop()) +
+                (fresh()
+                    ? '新建用户设定' + (picture ? '' : '（使用酒馆默认头像）')
+                    : request.rel.split('/').pop()) +
                 '\n' +
                 [...selected].map(heading).slice(0, 8).join('、') +
                 (selected.size > 8 ? '等 ' + selected.size + ' 项' : '') +

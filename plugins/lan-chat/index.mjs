@@ -295,7 +295,7 @@ let revision = 0;
 const presetPath = /^(OpenAI Settings|TextGen Settings|KoboldAI Settings|NovelAI Settings)\/[^/]+\.json$/i;
 const cardPath = /^characters\/[^/]+\.png$/i;
 function changedResource(rel) {
-    if (!presetPath.test(rel) && !cardPath.test(rel) && !personaPath.test(rel) && !rel.startsWith('chats/'))
+    if (!presetPath.test(rel) && !cardPath.test(rel) && !personRecord.test(rel) && !rel.startsWith('chats/'))
         return;
     changes.set(rel, ++revision);
 }
@@ -620,6 +620,7 @@ async function compareResource(peer, b) {
     return mergeResource(rel, mine, patch);
 }
 const personaPath = /^personas\/[^/\\:\0]+\.png$/i;
+const personRecord = /^personas\/[^/\\:\0]+\.[a-z0-9]{1,12}$/i;
 const personKeys = ['name', 'title', 'description', 'position', 'depth', 'role', 'lorebook'];
 const emptyPerson = { name: '', title: '', description: '', position: 0, depth: 2, role: 0, lorebook: '' };
 function personFile(rel) {
@@ -631,7 +632,8 @@ function personFile(rel) {
         fs.lstatSync(folder).isDirectory() && !/^(con|nul|prn|aux|com\d|lpt\d)\./i.test(name),
         '头像目录或文件名无效',
     );
-    if (fs.existsSync(file)) requireValue(fs.lstatSync(file).isFile(), '不支持链接头像');
+    const stat = fs.lstatSync(file, { throwIfNoEntry: false });
+    if (stat) requireValue(stat.isFile(), '不支持链接头像');
     return file;
 }
 function readPeople() {
@@ -644,19 +646,35 @@ function readPeople() {
     return { file, bytes, data, power };
 }
 function personState(rel, power) {
-    const name = rel.slice(9),
-        file = personFile(rel);
+    requireValue(typeof rel === 'string' && personRecord.test(rel), '用户设定标识无效');
+    const name = rel.slice(9);
     if (!Object.hasOwn(power.personas, name)) return null;
     const meta = power.persona_descriptions[name] ?? {};
     const fields = { ...emptyPerson, name: power.personas[name] };
     for (const k of personKeys.slice(1)) fields[k] = meta[k] ?? emptyPerson[k];
-    const stat = fs.statSync(file);
-    requireValue(stat.size > 0, '头像文件为空');
-    requireValue(stat.size <= FILE_LIMIT, '头像超过 8 MiB');
-    const key = [stat.size, stat.ctimeMs, stat.mtimeMs, stat.ino].join('/');
-    if (cache.get(rel)?.key !== key) cache.set(rel, { key, art: fileHash(file) });
-    const art = cache.get(rel).art;
-    return { fields, art, hash: digest(JSON.stringify([fields, art])), size: stat.size, mtime: stat.mtimeMs };
+    let metaArt;
+    try {
+        const file = personFile(rel),
+            stat = fs.statSync(file);
+        requireValue(stat.size > 0, '头像文件为空');
+        requireValue(stat.size <= FILE_LIMIT, '头像超过 8 MiB');
+        const key = [stat.size, stat.ctimeMs, stat.mtimeMs, stat.ino].join('/');
+        if (cache.get(rel)?.key !== key) {
+            let art, artIssue;
+            try {
+                artwork(file);
+                art = fileHash(file);
+            } catch (e) {
+                artIssue = e.code ? readIssue(e, true) : '头像 PNG 损坏或尺寸超限';
+            }
+            cache.set(rel, { key, art, artIssue });
+        }
+        const { art, artIssue } = cache.get(rel);
+        metaArt = { art, artIssue, size: stat.size, mtime: stat.mtimeMs };
+    } catch (err) {
+        metaArt = { artIssue: readIssue(err, true), missingArt: err.code === 'ENOENT', size: 0, mtime: 0 };
+    }
+    return { fields, ...metaArt, hash: digest(JSON.stringify([fields, metaArt.art ?? metaArt.artIssue])) };
 }
 // Only expose known diagnostic strings, never OS paths or chat excerpts.
 function readIssue(err, person = false) {
@@ -709,6 +727,7 @@ function getPerson(rel, hash, picture = false) {
     const p = personState(rel, readPeople().power);
     requireValue(p && p.hash === hash, '用户设定已变化，请重新检查');
     if (picture) {
+        requireValue(p.art, '来源头像不可用，可以单独同步设定');
         const image = fs.readFileSync(personFile(rel));
         requireValue(digest(image) === p.art, '头像已变化');
         p.png = image.toString('base64');
@@ -724,7 +743,7 @@ function atomicReplace(file, bytes) {
         if (fs.existsSync(tmp)) fs.unlinkSync(tmp);
     }
 }
-function savePerson({ rel, expected, patch, png, copy }, missing = null) {
+function savePerson({ rel, expected, patch, png, copy }, missing = null, removeArt = false) {
     const settings = readPeople(),
         { power } = settings;
     requireValue(
@@ -737,10 +756,18 @@ function savePerson({ rel, expected, patch, png, copy }, missing = null) {
         rel = 'personas/' + randomUUID() + '.png';
         expected = null;
     }
-    const file = personFile(rel),
-        name = rel.slice(9),
-        old = personState(rel, power);
+    const old = personState(rel, power),
+        name = rel.slice(9);
     requireValue((old?.hash ?? null) === expected, '目标人设已变化，请重新检查');
+    const useDefault = !old && !png;
+    if (useDefault) png = fs.readFileSync(path.resolve('public/img/user-default.png')).toString('base64');
+    const touchArt = !!png || removeArt;
+    if (touchArt && old)
+        requireValue(
+            old.art || old.missingArt,
+            '目标头像不可读取，为保护原图请先在酒馆中重新上传。文字设定可以单独同步。',
+        );
+    const file = touchArt ? personFile(rel) : null;
     requireValue(
         old ||
             (!fs.existsSync(file) &&
@@ -749,15 +776,16 @@ function savePerson({ rel, expected, patch, png, copy }, missing = null) {
                 patch.name?.trim()),
         '新建人设需要名称和头像，重名文件请另存',
     );
-    const previous = old ? fs.readFileSync(file) : null;
-    const image = png ? Buffer.from(png, 'base64') : previous;
-    requireValue(
-        image.length <= FILE_LIMIT &&
-            image.length >= 33 &&
-            image.subarray(0, 8).toString('hex') === '89504e470d0a1a0a' &&
-            image.readUInt32BE(16) * image.readUInt32BE(20) <= 12000000,
-        '需要有效的 PNG 头像，最大 8 MiB、1200 万像素',
-    );
+    const previous = touchArt && old?.art ? fs.readFileSync(file) : null;
+    const image = png ? Buffer.from(png, 'base64') : null;
+    if (png)
+        requireValue(
+            image.length <= FILE_LIMIT &&
+                image.length >= 33 &&
+                image.subarray(0, 8).toString('hex') === '89504e470d0a1a0a' &&
+                image.readUInt32BE(16) * image.readUInt32BE(20) <= 12000000,
+            '需要有效的 PNG 头像，最大 8 MiB、1200 万像素',
+        );
     const id = randomUUID();
     const previousMeta = power.persona_descriptions[name] ?? {};
     const absent = personKeys.slice(1).filter((k) => !Object.hasOwn(previousMeta, k));
@@ -779,22 +807,33 @@ function savePerson({ rel, expected, patch, png, copy }, missing = null) {
         fs.mkdirSync(dirs.backups, { recursive: true });
         fs.writeFileSync(
             path.join(dirs.backups, 'sync-' + id + '.bak'),
-            JSON.stringify({ patch: old.fields, missing: absent, png: previous.toString('base64') }),
+            JSON.stringify({
+                patch: old.fields,
+                missing: absent,
+                png: previous?.toString('base64'),
+                removeArt: touchArt && old.missingArt === true,
+            }),
             { flag: 'wx', mode: 0o600 },
         );
     }
     const next = Buffer.from(JSON.stringify(settings.data, null, 4));
     requireValue(
         settings.bytes.equals(fs.readFileSync(settings.file)) &&
-            (old ? fileHash(file) === old.art : !fs.existsSync(file)),
+            (!touchArt ||
+                (old?.art
+                    ? fileHash(file) === old.art && digest(previous) === old.art
+                    : !fs.lstatSync(file, { throwIfNoEntry: false }))),
         '设置正在更新，请重新检查',
     );
-    if (png) atomicReplace(file, image);
+    if (removeArt) {
+        requireValue(previous && !png, '不能恢复此头像');
+        fs.unlinkSync(file);
+    } else if (png) atomicReplace(file, image);
     try {
         requireValue(settings.bytes.equals(fs.readFileSync(settings.file)), '设置正在更新，请重试');
         if (Object.keys(patch).length) atomicReplace(settings.file, next);
     } catch (e) {
-        if (png) {
+        if (touchArt) {
             if (previous) atomicReplace(file, previous);
             else fs.unlinkSync(file);
         }
@@ -814,13 +853,20 @@ function savePerson({ rel, expected, patch, png, copy }, missing = null) {
     } catch {
         return { rel, message: '人设已保存，但历史记录写入失败' };
     }
-    return { rel, message: '已保存用户设定' };
+    return {
+        rel,
+        message: useDefault
+            ? '已新建用户设定，使用默认头像'
+            : png && !Object.keys(patch).length
+              ? '已保存头像'
+              : '已保存用户设定',
+    };
 }
 function restorePerson(item) {
-    const { patch, png, missing } = JSON.parse(
+    const { patch, png, missing, removeArt } = JSON.parse(
         fs.readFileSync(path.join(dirs.backups, 'sync-' + item.id + '.bak'), 'utf8'),
     );
-    return savePerson({ rel: item.rel, expected: item.after, patch, png }, missing ?? []);
+    return savePerson({ rel: item.rel, expected: item.after, patch, png }, missing ?? [], removeArt === true);
 }
 async function personAction(peer, b) {
     const { a, b: remote, mode, keys, picture, copy } = b;
@@ -845,7 +891,7 @@ async function personAction(peer, b) {
     const spec = {
         rel: target?.path ?? source.path,
         expected: target?.hash ?? null,
-        copy: !!copy,
+        copy: !!copy || (!target && !personaPath.test(source.path)),
         patch,
         png: picture ? data.png : undefined,
     };
@@ -1819,7 +1865,7 @@ async function start(user) {
     }
 }
 // Signed release counter, independent of the web extension version.
-const SERVICE_BUILD = 3;
+const SERVICE_BUILD = 4;
 const publisher = 'MCowBQYDK2VwAyEAri+CygUKY+WjVcTWqS6Xl5teo4b+HDSz5wU+Nq70Y0w=';
 const runningFile = fileURLToPath(import.meta.url);
 const runningDigest = digest(fs.readFileSync(runningFile, 'utf8').replace(/\r\n/g, '\n'));
@@ -2037,7 +2083,7 @@ export function init(router) {
                 case 'restore4': {
                     const item = history().find((x) => x.id === b.id);
                     requireValue(item?.before && b.confirm === true, '没有可恢复的备份');
-                    result = personaPath.test(item.rel) ? restorePerson(item) : restoreBackup(item);
+                    result = personRecord.test(item.rel) ? restorePerson(item) : restoreBackup(item);
                     break;
                 }
                 case 'remote':
@@ -2117,4 +2163,4 @@ export function exit() {
     server?.close();
     udp?.close();
 }
-// lan-chat-signature: hdvd4G4heuSTkrRPPeBHwsIh+v5Hd2AAzJE4mZWspPny+s4jlrNmlsT6bnP1b6hKZdJu/pEdejoBxZrY6mwCAA==
+// lan-chat-signature: gn2EnYKgkKVC4oZKBIn6V/hEsxO+r9CVEHykeVQGmrYtSxU67LMLWS2rAMGpouQi6b6DJ7kQU020JgeNsTa8Dg==

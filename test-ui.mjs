@@ -62,7 +62,7 @@ const tick = () => new Promise((r) => setTimeout(r, 20)),
     q = (s) => document.querySelector(s);
 await tick();
 assert.equal(q('#extensions_settings .inline-drawer-content button').textContent, '使用教程');
-assert.match(q('.lc-log').textContent, /4.8.0/);
+assert.match(q('.lc-log').textContent, /4.9.0/);
 q('.lc-log button').click();
 q('.lc-launch').click();
 await tick();
@@ -404,7 +404,9 @@ console.log('PASS local portrait preferred on both devices, comparison and missi
             return Response.json({ local: { ...caps, items: [p1] }, other: { ...caps, items: [p2, book] } });
         if (x.op === 'personDetails44')
             return Response.json({
-                left: x.a ? { fields: fields(x.a), art: x.a.art } : { fields: {} },
+                left: x.a
+                    ? { fields: fields(x.a), art: x.a.art, artIssue: x.a.artIssue, missingArt: x.a.missingArt }
+                    : { fields: {} },
                 right: x.b ? { fields: fields(x.b), art: x.b.art } : { fields: {} },
             });
         if (x.op === 'thumbnail42') return Response.json({ jpeg: '/9j/b' });
@@ -440,6 +442,21 @@ console.log('PASS local portrait preferred on both devices, comparison and missi
     assert.equal(calls[1].copy, true);
     assert.equal(calls[1].picture, true);
     assert(calls[1].keys.includes('lorebook'));
+    Object.assign(p1, { art: undefined, artIssue: '缺少头像文件', missingArt: true });
+    q('.check').click();
+    await tick();
+    const picker = q('article select');
+    picker.value = p2.path;
+    picker.onchange();
+    await tick();
+    assert.match(q('.card-stats').textContent, /缺少头像文件/);
+    assert.equal(document.querySelectorAll('.lc-pick').length, 1);
+    q('.lc-pick input').click();
+    q('.lc-save-art').click();
+    await tick();
+    assert.deepEqual(calls.at(-1).keys, []);
+    assert.equal(calls.at(-1).mode, 'pull');
+    assert.equal(calls.at(-1).picture, true);
     console.log('PASS wand, native drawer, same-name personas, manual mapping, separate copy and companion book');
 }
 {

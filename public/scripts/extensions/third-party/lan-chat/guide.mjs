@@ -128,7 +128,7 @@ export function mount(launch, help) {
     tutorial.type = 'button';
     tutorial.className = 'menu_button lc-tutorial';
     tutorial.onclick = help;
-    const log = el('button', '更新日志 · 4.8.0');
+    const log = el('button', '更新日志 · 4.9.0');
     log.type = 'button';
     log.className = 'menu_button lc-tutorial';
     function showLog() {
@@ -137,10 +137,13 @@ export function mount(launch, help) {
         const close = el('button', '知道了');
         close.onclick = () => d.close();
         d.onclose = () => d.remove();
-        d.append(el('strong', '同步 · 4.8.0'));
+        d.append(el('strong', '同步 · 4.9.0'));
         for (const [title, ...lines] of [
-            ['修复', '文件名里的连续句点不再阻止聊天同步。接收聊天时自动刷新已打开的聊天列表。'],
-            ['优化', '区分正文和附加数据差异，未核对项目显示具体设备与原因。两端更新同步服务并重启酒馆后生效。'],
+            [
+                '优化',
+                '头像缺失或无法读取时，仍可比较和同步人设文字、插入设置及世界书绑定。',
+                '已有设定保留接收端头像。缺图时可从另一端单独补图。新建时如无可用头像，将使用默认头像。',
+            ],
         ]) {
             const list = el('ul');
             for (const line of lines) list.append(el('li', line));
@@ -157,9 +160,9 @@ export function mount(launch, help) {
     content.append(tutorial, tip, log);
     try {
         const key = 'lan-chat:release';
-        if (localStorage.getItem(key) !== '4.8.0') {
+        if (localStorage.getItem(key) !== '4.9.0') {
             showLog();
-            localStorage.setItem(key, '4.8.0');
+            localStorage.setItem(key, '4.9.0');
         }
     } catch {}
     const faq = disclosure(content, '常见问题与连接排查').content;

@@ -443,8 +443,64 @@ if (process.argv[2]) {
             missing.power_user.personas['missing.png'] = '缺图';
             fs.writeFileSync(path.join(rootA, 'settings.json'), JSON.stringify(missing));
             const lost = (await people())[0].find((x) => x.path === 'personas/missing.png');
-            assert.equal(lost.blocked, true);
-            assert.match(lost.reason, /缺少头像/);
+            assert.ok(lost.hash && !lost.blocked && lost.missingArt);
+            assert.match(lost.artIssue, /缺少头像/);
+            const findLost = async () => (await people())[0].find((x) => x.path === lost.path);
+            const currentRemote = (await people())[1][0];
+            const pair = {
+                peer,
+                a: lost,
+                b: currentRemote,
+                mode: 'pull',
+                confirm: true,
+                keys: ['description', 'lorebook'],
+            };
+            const avatar = path.join(rootA, 'User Avatars', 'missing.png');
+            const details = await a('personDetails44', pair);
+            assert.equal(details.left.fields.name, '缺图');
+            assert.equal((await a('personSave44', pair)).rel, lost.path);
+            assert(!fs.existsSync(avatar));
+            const received = readPower(rootA).power_user.persona_descriptions['missing.png'];
+            assert.equal(received.lorebook, 'Example');
+            assert.equal(received.description, '手机');
+            const now = await findLost();
+            assert.equal(
+                (await a('personSave44', { ...pair, a: now, mode: 'push', keys: ['name'] })).rel,
+                currentRemote.path,
+            );
+            assert.deepEqual(fs.readFileSync(path.join(rootB, 'User Avatars', 'b.png')), png);
+            const fill = { ...pair, a: now, b: (await people())[1][0], keys: [], picture: true };
+            assert.equal((await a('personSave44', fill)).rel, lost.path);
+            assert.deepEqual(fs.readFileSync(avatar), png);
+            assert.deepEqual(readPower(rootA).power_user.persona_descriptions['missing.png'], received);
+            const undo = async () => a('restore4', { id: (await a('history4'))[0].id, confirm: true });
+            assert.equal((await undo()).rel, lost.path);
+            assert(!fs.existsSync(avatar));
+            if (process.env.ST_TEST_ROOT) {
+                const made = await a('personSave44', {
+                    ...pair,
+                    a: now,
+                    mode: 'push',
+                    b: null,
+                    keys: ['name', 'description', 'lorebook'],
+                });
+                assert.equal(made.rel, lost.path, JSON.stringify(made));
+                assert.deepEqual(
+                    fs.readFileSync(path.join(rootB, 'User Avatars', 'missing.png')),
+                    fs.readFileSync(path.join(process.env.ST_TEST_ROOT, 'public/img/user-default.png')),
+                );
+            }
+            fs.writeFileSync(avatar, 'broken');
+            const bad = await findLost();
+            assert.ok(bad.artIssue && !bad.blocked);
+            assert.equal(
+                (await a('personSave44', { ...fill, a: bad, keys: ['title'], picture: false })).rel,
+                lost.path,
+            );
+            assert.equal(fs.readFileSync(avatar, 'utf8'), 'broken');
+            assert.equal((await undo()).rel, lost.path);
+            assert.equal(fs.readFileSync(avatar, 'utf8'), 'broken');
+            console.log('PASS missing avatar, text + lorebook, remote default, fill and undo, corrupt PNG intact');
             const settings = await inspect(preset);
             const presetCompare = await a('details43', settings);
             assert.equal(presetCompare.right.fields.temperature, 0.4);

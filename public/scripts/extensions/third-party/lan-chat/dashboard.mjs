@@ -1,7 +1,7 @@
-import { comparePanel } from './compare.mjs?v=4.8.0';
-import { installPreset, companion, portraits } from './assets.mjs?v=4.8.0';
-import { pages, commands, mount } from './guide.mjs?v=4.8.0';
-import { renderImports } from './sync.mjs?v=4.8.0';
+import { comparePanel } from './compare.mjs?v=4.9.0';
+import { installPreset, companion, portraits } from './assets.mjs?v=4.9.0';
+import { pages, commands, mount } from './guide.mjs?v=4.9.0';
+import { renderImports } from './sync.mjs?v=4.9.0';
 const el = (tag, text = '', cls = '') =>
     Object.assign(document.createElement(tag), { textContent: text, className: cls });
 const btn = (text, fn, cls = '') => Object.assign(el('button', text, cls), { type: 'button', onclick: fn });
@@ -766,6 +766,8 @@ export function dashboard({ api, context, peer, refresh }) {
     }
     function status(r) {
         if (r.extra) return '聊天正文相同 · 附加数据不同';
+        if (r.id === 'personas' && !r.blocked && (r.a?.artIssue || r.b?.artIssue))
+            return (r.same ? '设定相同' : !r.a ? '仅' + other : !r.b ? '仅' + here : '待对比') + ' · 头像异常';
         return r.blocked
             ? problems(r)[0] || '未核对'
             : r.same
@@ -786,7 +788,11 @@ export function dashboard({ api, context, peer, refresh }) {
         const item = cardTab ? r : rows.find((x) => x.path === rel);
         const name = rel.split('/')[1];
         // Explicit side previews always show the original, even for placeholders.
-        const remote = side === 'b' || (!side && !item?.a && !!item?.b);
+        const remote = side === 'b' || (!side && (!item?.a || (person && item.a.artIssue)) && !!item?.b?.hash);
+        if (person && item[remote ? 'b' : 'a']?.artIssue) {
+            parent.append(el('span', String(item[remote ? 'b' : 'a'].name || '？').slice(0, 1), 'monogram'));
+            return;
+        }
         const img = el('img');
         img.alt = (remote ? other : '本机') + '卡面 · ' + name;
         img.loading = 'lazy';
@@ -807,7 +813,15 @@ export function dashboard({ api, context, peer, refresh }) {
                 encodeURIComponent(person && item.a ? item.a.path.slice(9) : name) +
                 '&v=' +
                 (item?.a?.hash || '');
-            if (!side && canCompare && canPreview && item?.a?.hash && item.b?.hash && !item.same) {
+            if (
+                !side &&
+                canCompare &&
+                canPreview &&
+                item?.a?.hash &&
+                item.b?.hash &&
+                !item.b.artIssue &&
+                !item.same
+            ) {
                 img.addEventListener('load', () => {
                     if (img.src.startsWith('data:')) img.alt = img.title = other + '卡面 · ' + name;
                 });
